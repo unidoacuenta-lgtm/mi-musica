@@ -1,0 +1,174 @@
+package com.personal.mimusica
+
+import android.content.Context
+import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+enum class Source(val label: String, val color: Color) {
+    LOCAL("Descargas", Color(0xFFB9A8FF)),
+    SPOTIFY("Spotify", Color(0xFF1DB954)),
+    SOUNDCLOUD("SoundCloud", Color(0xFFFF5500)),
+    YOUTUBE("YouTube", Color(0xFFFF0033)),
+}
+
+/**
+ * Una canción de cualquier servicio.
+ * [ref] = URI de Spotify (spotify:track:…), ID de video de YouTube, URL de SoundCloud
+ * o ruta del archivo (descargas).
+ * [apiId] = ID numérico de SoundCloud; [downloadable] = el artista permite descargarla.
+ */
+data class Track(
+    val source: Source,
+    val ref: String,
+    val title: String,
+    val artist: String,
+    val artwork: String?,
+    val durationMs: Long = 0,
+    val apiId: String? = null,
+    val downloadable: Boolean = false,
+)
+
+class ApiException(message: String) : IOException(message)
+
+object Http {
+    val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    /** Ejecuta la petición y devuelve el cuerpo (vacío si no hay). Lanza ApiException si falla. */
+    suspend fun call(req: Request): String = withContext(Dispatchers.IO) {
+        val resp = try {
+            client.newCall(req).execute()
+        } catch (e: java.net.UnknownHostException) {
+            throw ApiException("Sin conexión a internet")
+        } catch (e: java.net.ConnectException) {
+            throw ApiException("Sin conexión a internet")
+        } catch (e: java.net.SocketTimeoutException) {
+            throw ApiException("La conexión tardó demasiado")
+        }
+        resp.use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) {
+                val msg = runCatching {
+                    val j = JSONObject(body)
+                    val e = j.opt("error")
+                    when (e) {
+                        is JSONObject -> e.optString("message")
+                        is String -> j.optString("error_description", e)
+                        else -> j.optString("message")
+                    }
+                }.getOrNull().orEmpty().ifBlank { body.take(200) }
+                throw ApiException("HTTP ${r.code}: $msg")
+            }
+            body
+        }
+    }
+
+    suspend fun json(req: Request): JSONObject = call(req).let { if (it.isBlank()) JSONObject() else JSONObject(it) }
+}
+
+inline fun <T> JSONArray.mapObjects(f: (JSONObject) -> T?): List<T> =
+    (0 until length()).mapNotNull { i -> optJSONObject(i)?.let(f) }
+
+/** Claves y tokens guardados solo en este teléfono. */
+class Prefs(context: Context) {
+    private val p = context.getSharedPreferences("mimusica", Context.MODE_PRIVATE)
+
+    var spotifyClientId: String
+        get() = p.getString("sp_client", "")!!
+        set(v) = p.edit().putString("sp_client", v.trim()).apply()
+    var spotifyAccess: String
+        get() = p.getString("sp_access", "")!!
+        set(v) = p.edit().putString("sp_access", v).apply()
+    var spotifyRefresh: String
+        get() = p.getString("sp_refresh", "")!!
+        set(v) = p.edit().putString("sp_refresh", v).apply()
+    var spotifyExpiresAt: Long
+        get() = p.getLong("sp_exp", 0)
+        set(v) = p.edit().putLong("sp_exp", v).apply()
+    var spotifyVerifier: String
+        get() = p.getString("sp_verifier", "")!!
+        set(v) = p.edit().putString("sp_verifier", v).apply()
+
+    var youtubeKey: String
+        get() = p.getString("yt_key", "")!!
+        set(v) = p.edit().putString("yt_key", v.trim()).apply()
+
+    var soundcloudClientId: String
+        get() = p.getString("sc_client", "")!!
+        set(v) = p.edit().putString("sc_client", v.trim()).apply()
+    var soundcloudSecret: String
+        get() = p.getString("sc_secret", "")!!
+        set(v) = p.edit().putString("sc_secret", v.trim()).apply()
+    var soundcloudToken: String
+        get() = p.getString("sc_token", "")!!
+        set(v) = p.edit().putString("sc_token", v).apply()
+    var soundcloudExpiresAt: Long
+        get() = p.getLong("sc_exp", 0)
+        set(v) = p.edit().putLong("sc_exp", v).apply()
+
+    /** Solo si el repositorio de GitHub es privado (token de solo lectura). */
+    var githubToken: String
+        get() = p.getString("gh_token", "")!!
+        set(v) = p.edit().putString("gh_token", v.trim()).apply()
+
+    // Ecualizador
+    var eqEnabled: Boolean
+        get() = p.getBoolean("eq_on", false)
+        set(v) = p.edit().putBoolean("eq_on", v).apply()
+    var eqLevels: List<Int>
+        get() = p.getString("eq_levels", "")!!.split(',').mapNotNull { it.toIntOrNull() }
+        set(v) = p.edit().putString("eq_levels", v.joinToString(",")).apply()
+    var eqBass: Int
+        get() = p.getInt("eq_bass", 0)
+        set(v) = p.edit().putInt("eq_bass", v).apply()
+    var eqPreset: Int
+        get() = p.getInt("eq_preset", -1)
+        set(v) = p.edit().putInt("eq_preset", v).apply()
+    var eqGlobal: Boolean
+        get() = p.getBoolean("eq_global", false)
+        set(v) = p.edit().putBoolean("eq_global", v).apply()
+
+    // Reproducción
+    var shuffle: Boolean
+        get() = p.getBoolean("shuffle", false)
+        set(v) = p.edit().putBoolean("shuffle", v).apply()
+    var repeat: String
+        get() = p.getString("repeat", "OFF")!!
+        set(v) = p.edit().putString("repeat", v).apply()
+    var autoplay: Boolean
+        get() = p.getBoolean("autoplay", true)
+        set(v) = p.edit().putBoolean("autoplay", v).apply()
+    /** YouTube: true = ver el video, false = modo canción (portada). */
+    var ytVideo: Boolean
+        get() = p.getBoolean("yt_video", false)
+        set(v) = p.edit().putBoolean("yt_video", v).apply()
+    var showLyrics: Boolean
+        get() = p.getBoolean("lyrics", false)
+        set(v) = p.edit().putBoolean("lyrics", v).apply()
+
+    var history: List<String>
+        get() = p.getString("history", "")!!.split('\n').filter { it.isNotBlank() }
+        set(v) = p.edit().putString("history", v.take(12).joinToString("\n")).apply()
+}
+
+// ---------- Guardar canciones en JSON (playlists) ----------
+
+fun Track.toJson(): JSONObject = JSONObject()
+    .put("s", source.name).put("r", ref).put("t", title).put("a", artist)
+    .put("img", artwork ?: "").put("d", durationMs).put("id", apiId ?: "").put("dl", downloadable)
+
+fun trackFromJson(j: JSONObject): Track? = runCatching {
+    Track(
+        Source.valueOf(j.getString("s")), j.getString("r"), j.optString("t"), j.optString("a"),
+        j.optString("img").ifBlank { null }, j.optLong("d"), j.optString("id").ifBlank { null }, j.optBoolean("dl"),
+    )
+}.getOrNull()

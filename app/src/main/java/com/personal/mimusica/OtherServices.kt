@@ -1,0 +1,144 @@
+package com.personal.mimusica
+
+import android.text.Html
+import okhttp3.Credentials
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
+
+/** YouTube / YouTube Music: búsqueda con la YouTube Data API v3 (clave gratis de Google Cloud). */
+class YouTubeService(private val prefs: Prefs) {
+    val isConfigured get() = prefs.youtubeKey.isNotBlank()
+
+    suspend fun search(q: String): List<Track> {
+        val url = "https://www.googleapis.com/youtube/v3/search".toHttpUrl().newBuilder()
+            .addQueryParameter("part", "snippet")
+            .addQueryParameter("type", "video")
+            .addQueryParameter("videoCategoryId", "10") // Música
+            .addQueryParameter("videoEmbeddable", "true")
+            .addQueryParameter("maxResults", "20")
+            .addQueryParameter("q", q)
+            .addQueryParameter("key", prefs.youtubeKey)
+            .build()
+        return Http.json(Request.Builder().url(url).build()).getJSONArray("items").mapObjects { item ->
+            val id = item.optJSONObject("id")?.optString("videoId").orEmpty().ifBlank { return@mapObjects null }
+            val s = item.getJSONObject("snippet")
+            Track(
+                Source.YOUTUBE, id,
+                unescape(s.optString("title")),
+                unescape(s.optString("channelTitle")).removeSuffix(" - Topic"),
+                s.optJSONObject("thumbnails")?.optJSONObject("medium")?.optString("url"),
+            )
+        }
+    }
+
+    /** Música en tendencia en YouTube para un país (p. ej. "MX"). */
+    suspend fun trending(region: String): List<Track> {
+        val url = "https://www.googleapis.com/youtube/v3/videos".toHttpUrl().newBuilder()
+            .addQueryParameter("part", "snippet")
+            .addQueryParameter("chart", "mostPopular")
+            .addQueryParameter("videoCategoryId", "10")
+            .addQueryParameter("regionCode", region)
+            .addQueryParameter("maxResults", "20")
+            .addQueryParameter("key", prefs.youtubeKey)
+            .build()
+        return Http.json(Request.Builder().url(url).build()).getJSONArray("items").mapObjects { item ->
+            val id = item.optString("id").ifBlank { return@mapObjects null }
+            val s = item.getJSONObject("snippet")
+            Track(
+                Source.YOUTUBE, id, unescape(s.optString("title")),
+                unescape(s.optString("channelTitle")).removeSuffix(" - Topic"),
+                s.optJSONObject("thumbnails")?.optJSONObject("medium")?.optString("url"),
+            )
+        }
+    }
+
+    /** Info de un video pegado como enlace (no necesita clave). */
+    suspend fun fromId(id: String): Track {
+        val url = "https://www.youtube.com/oembed".toHttpUrl().newBuilder()
+            .addQueryParameter("format", "json")
+            .addQueryParameter("url", "https://www.youtube.com/watch?v=$id").build()
+        val j = runCatching { Http.json(Request.Builder().url(url).build()) }.getOrNull()
+        return Track(
+            Source.YOUTUBE, id,
+            j?.optString("title")?.ifBlank { null } ?: "Video de YouTube",
+            j?.optString("author_name").orEmpty().removeSuffix(" - Topic"),
+            "https://i.ytimg.com/vi/$id/mqdefault.jpg",
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun unescape(s: String) = Html.fromHtml(s).toString()
+}
+
+/**
+ * SoundCloud: búsqueda con la API oficial (client credentials) y reproducción con el
+ * reproductor oficial incrustado (widget). Pegar un enlace de SoundCloud funciona sin claves.
+ */
+class SoundCloudService(private val prefs: Prefs) {
+    val isConfigured get() = prefs.soundcloudClientId.isNotBlank() && prefs.soundcloudSecret.isNotBlank()
+
+    suspend fun token(): String {
+        if (prefs.soundcloudToken.isBlank() || System.currentTimeMillis() >= prefs.soundcloudExpiresAt) {
+            val req = Request.Builder().url("https://secure.soundcloud.com/oauth/token")
+                .header("Authorization", Credentials.basic(prefs.soundcloudClientId, prefs.soundcloudSecret))
+                .header("Accept", "application/json; charset=utf-8")
+                .post(FormBody.Builder().add("grant_type", "client_credentials").build())
+                .build()
+            val j = Http.json(req)
+            prefs.soundcloudToken = j.getString("access_token")
+            prefs.soundcloudExpiresAt = System.currentTimeMillis() + j.optLong("expires_in", 3600) * 1000 - 60_000
+        }
+        return prefs.soundcloudToken
+    }
+
+    suspend fun search(q: String): List<Track> {
+        val url = "https://api.soundcloud.com/tracks".toHttpUrl().newBuilder()
+            .addQueryParameter("q", q)
+            .addQueryParameter("limit", "20")
+            .addQueryParameter("access", "playable")
+            .build()
+        return parse(get(url.toString()))
+    }
+
+    /** Canciones relacionadas con una de SoundCloud (para Recomendados). */
+    suspend fun related(id: String): List<Track> =
+        parse(get("https://api.soundcloud.com/tracks/$id/related?limit=12&access=playable"))
+
+    private suspend fun get(url: String) = Http.call(
+        Request.Builder().url(url)
+            .header("Authorization", "OAuth ${token()}")
+            .header("Accept", "application/json; charset=utf-8")
+            .build()
+    )
+
+    private fun parse(body: String): List<Track> {
+        val arr = if (body.trimStart().startsWith("[")) org.json.JSONArray(body)
+        else org.json.JSONObject(body).optJSONArray("collection") ?: org.json.JSONArray()
+        return arr.mapObjects { t ->
+            val link = t.optString("permalink_url").ifBlank { return@mapObjects null }
+            Track(
+                Source.SOUNDCLOUD, link, t.optString("title"),
+                t.optJSONObject("user")?.optString("username").orEmpty(),
+                (t.optString("artwork_url").ifBlank { null }
+                    ?: t.optJSONObject("user")?.optString("avatar_url"))
+                    ?.replace("-large.", "-t300x300."),
+                t.optLong("duration"),
+                apiId = t.optLong("id").takeIf { it > 0 }?.toString(),
+                downloadable = t.optBoolean("downloadable"),
+            )
+        }
+    }
+
+    /** Info de un enlace pegado (oEmbed, sin claves). */
+    suspend fun fromUrl(link: String): Track {
+        val url = "https://soundcloud.com/oembed".toHttpUrl().newBuilder()
+            .addQueryParameter("format", "json").addQueryParameter("url", link).build()
+        val j = Http.json(Request.Builder().url(url).build())
+        return Track(
+            Source.SOUNDCLOUD, link,
+            j.optString("title").substringBefore(" by ${j.optString("author_name")}").ifBlank { "SoundCloud" },
+            j.optString("author_name"), j.optString("thumbnail_url").ifBlank { null },
+        )
+    }
+}

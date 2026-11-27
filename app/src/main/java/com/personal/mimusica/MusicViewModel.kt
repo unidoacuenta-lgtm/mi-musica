@@ -1,0 +1,749 @@
+package com.personal.mimusica
+
+import android.app.Application
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.SystemClock
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.spotify.protocol.types.PlayerState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+enum class RepeatMode { OFF, ALL, ONE }
+
+class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer.Listener, YouTubeWebPlayer.Listener {
+
+    val prefs = Prefs(app)
+    val spotify = SpotifyService(app, prefs)
+    val spotifyRemote = SpotifyRemote(app, prefs)
+    val youtube = YouTubeService(prefs)
+    val soundcloud = SoundCloudService(prefs)
+    val library = Library(app)
+    val playlists = PlaylistStore(app)
+    val updater = Updater(app, prefs)
+    val fx = AudioFx(app, prefs)
+    val playLog = PlayLog(app)
+    private val recommender = Recommender(playLog, spotify, youtube, soundcloud)
+    private val lyricsService = LyricsService()
+
+    // ---------- Actualizaciones ----------
+    var update by mutableStateOf<UpdateInfo?>(null)
+    var updateProgress by mutableStateOf<Float?>(null)
+    var checkingUpdate by mutableStateOf(false)
+
+    /** ref de SoundCloud → progreso de descarga (0..1) */
+    val downloading = mutableStateMapOf<String, Float>()
+
+    // ---------- Recomendados ----------
+    val recs = mutableStateListOf<RecSection>()
+    var recsLoading by mutableStateOf(false)
+    var spotifyNeedsRelogin by mutableStateOf(false)
+    private var recsJob: Job? = null
+
+    // ---------- Búsqueda ----------
+    var query by mutableStateOf("")
+    var filter by mutableStateOf<Source?>(null)
+    var searching by mutableStateOf(false)
+    var searchedOnce by mutableStateOf(false)
+    val results = mutableStateMapOf<Source, List<Track>>()
+    val errors = mutableStateMapOf<Source, String>()
+    var history by mutableStateOf(prefs.history)
+    private var searchJob: Job? = null
+
+    // ---------- Reproductor ----------
+    val queue = mutableStateListOf<Track>()
+    var index by mutableIntStateOf(-1)
+    val current: Track? get() = queue.getOrNull(index)
+    var isPlaying by mutableStateOf(false)
+    var positionMs by mutableLongStateOf(0L)
+    var durationMs by mutableLongStateOf(0L)
+    var busy by mutableStateOf(false)
+    var message by mutableStateOf<String?>(null)
+    var spotifyLoggedIn by mutableStateOf(spotify.isLoggedIn)
+    var spotifyRemoteOk by mutableStateOf(false)
+    var settingsVersion by mutableIntStateOf(0)
+
+    var shuffle by mutableStateOf(prefs.shuffle)
+        private set
+    var repeat by mutableStateOf(runCatching { RepeatMode.valueOf(prefs.repeat) }.getOrDefault(RepeatMode.OFF))
+        private set
+    private var unshuffled: List<Track>? = null
+    private var errorStreak = 0
+
+    // ---------- Autoplay (seguir con canciones parecidas al terminar la cola) ----------
+    var autoplay by mutableStateOf(prefs.autoplay)
+        private set
+    /** Canciones que añadió el autoplay (para marcarlas en la cola). */
+    val autoplayRefs = mutableStateListOf<String>()
+    private var autoplayJob: Job? = null
+
+    // ---------- YouTube: canción o video ----------
+    var ytVideoMode by mutableStateOf(prefs.ytVideo)
+        private set
+    fun setYtVideo(on: Boolean) { ytVideoMode = on; prefs.ytVideo = on }
+
+    // ---------- Letras ----------
+    var showLyrics by mutableStateOf(prefs.showLyrics)
+        private set
+    var lyrics by mutableStateOf<Lyrics?>(null)
+        private set
+    var lyricsLoading by mutableStateOf(false)
+        private set
+    private var lyricsFor: String? = null
+
+    // ---------- Playlists ----------
+    /** Canción para la que se abrió "Añadir a playlist" (null = cerrado). */
+    var addToPlaylistTrack by mutableStateOf<Track?>(null)
+
+    // Reproductores incrustados (los crea la Activity)
+    var scPlayer: SoundCloudPlayer? = null
+    var ytPlayer: YouTubeWebPlayer? = null
+    private var ytWatchdog: Job? = null
+    private var spotifyPoll: Job? = null
+    private var spotifyTicker: Job? = null
+    private var spotifyViaRemote = false
+    private var spBase = 0L
+    private var spStamp = 0L
+    private var localPlayer: MediaPlayer? = null
+    private var localPoll: Job? = null
+
+    init {
+        checkForUpdates(manual = false)
+        loadRecs()
+        spotifyRemote.onState = { st -> viewModelScope.launch { onSpotifyState(st) } }
+        // Notificación / pantalla de bloqueo al día
+        viewModelScope.launch {
+            snapshotFlow { Triple(current, isPlaying, durationMs > 0) }.collect {
+                PlaybackService.sync(getApplication(), this@MusicViewModel)
+            }
+        }
+        // Letra de la canción actual
+        viewModelScope.launch {
+            snapshotFlow { current?.ref to showLyrics }.collect { (_, show) -> if (show) loadLyrics() }
+        }
+    }
+
+    // ================= Búsqueda =================
+
+    fun search(q: String = query) {
+        val text = q.trim()
+        if (text.isEmpty()) return
+        query = text
+        if (handleLink(text)) return
+        history = (listOf(text) + history.filterNot { it.equals(text, true) }).take(12).also { prefs.history = it }
+        searchJob?.cancel()
+        results.clear(); errors.clear()
+        searching = true; searchedOnce = true
+        library.search(text).takeIf { it.isNotEmpty() }?.let { results[Source.LOCAL] = it }
+        searchJob = viewModelScope.launch {
+            val jobs = Source.entries.filter { it != Source.LOCAL }.map { src ->
+                async {
+                    val notReady = when (src) {
+                        Source.SPOTIFY -> when {
+                            !spotify.isConfigured -> "Agrega tu Client ID de Spotify en Ajustes"
+                            !spotify.isLoggedIn -> "Inicia sesión en Spotify en Ajustes"
+                            else -> null
+                        }
+                        Source.YOUTUBE -> if (!youtube.isConfigured) "Agrega tu clave de YouTube en Ajustes" else null
+                        Source.SOUNDCLOUD -> if (!soundcloud.isConfigured)
+                            "Sin claves de SoundCloud: pega un enlace de SoundCloud en la barra para reproducirlo" else null
+                        Source.LOCAL -> null
+                    }
+                    if (notReady != null) { errors[src] = notReady; return@async }
+                    runCatching {
+                        when (src) {
+                            Source.SPOTIFY -> spotify.search(text)
+                            Source.YOUTUBE -> youtube.search(text)
+                            Source.SOUNDCLOUD -> soundcloud.search(text)
+                            Source.LOCAL -> emptyList()
+                        }
+                    }.onSuccess { results[src] = it }
+                        .onFailure { errors[src] = it.message ?: "Error" }
+                }
+            }
+            jobs.forEach { it.await() }
+            searching = false
+        }
+    }
+
+    fun clearHistory() { history = emptyList(); prefs.history = emptyList() }
+
+    /** Si el texto es un enlace de Spotify/YouTube/SoundCloud, lo reproduce directamente. */
+    fun handleLink(raw: String): Boolean {
+        val link = Regex("https?://\\S+").find(raw)?.value ?: return false
+        val uri = Uri.parse(link)
+        val host = uri.host.orEmpty().removePrefix("www.").removePrefix("m.")
+        viewModelScope.launch {
+            runCatching {
+                when {
+                    host == "open.spotify.com" -> {
+                        val id = Regex("track/([A-Za-z0-9]+)").find(uri.path.orEmpty())?.groupValues?.get(1)
+                            ?: throw ApiException("Solo se pueden abrir canciones de Spotify (no álbumes ni playlists)")
+                        spotify.track(id)
+                    }
+                    host == "youtu.be" -> youtube.fromId(uri.lastPathSegment.orEmpty())
+                    host.endsWith("youtube.com") -> {
+                        val id = uri.getQueryParameter("v")
+                            ?: Regex("/(shorts|embed|live)/([\\w-]{6,})").find(uri.path.orEmpty())?.groupValues?.get(2)
+                            ?: throw ApiException("No encontré el video en ese enlace")
+                        youtube.fromId(id)
+                    }
+                    host.endsWith("soundcloud.com") -> soundcloud.fromUrl(link)
+                    else -> throw ApiException("Ese enlace no es de Spotify, YouTube ni SoundCloud")
+                }
+            }.onSuccess { t -> if (t != null) playNow(t) }
+                .onFailure { message = it.message }
+        }
+        return true
+    }
+
+    /** Lista mezclada de las 3 apps para la vista "Todo" (se recalcula solo si cambian los resultados). */
+    val merged: List<SongGroup> by derivedStateOf { Merge.interleave(results.toMap()) }
+
+    // ================= Cola, aleatorio y repetir =================
+
+    fun playNow(track: Track) {
+        val t = library.localFor(track.ref) ?: track
+        val at = if (index < 0) 0 else index + 1
+        queue.add(at, t)
+        unshuffled = unshuffled?.let { it + t }
+        playIndex(at)
+    }
+
+    fun addToQueue(t: Track) {
+        queue.add(t)
+        unshuffled = unshuffled?.let { it + t }
+        message = "Añadida a la cola: ${t.title}"
+        if (index < 0) playIndex(queue.lastIndex)
+    }
+
+    /** Reproduce una lista completa (playlist, descargas, recomendados). */
+    fun playAll(list: List<Track>, start: Int = 0, shuffled: Boolean? = null) {
+        if (list.isEmpty()) return
+        stopAll()
+        if (shuffled != null && shuffled != shuffle) { shuffle = shuffled; prefs.shuffle = shuffled }
+        val items = list.map { library.localFor(it.ref) ?: it }
+        queue.clear(); autoplayRefs.clear(); autoplayJob?.cancel()
+        if (shuffle) {
+            unshuffled = items
+            val first = if (shuffled == true) items.random() else items[start.coerceIn(items.indices)]
+            queue.add(first)
+            queue.addAll((items - first).shuffled())
+            index = -1
+            playIndex(0)
+        } else {
+            unshuffled = null
+            queue.addAll(items); index = -1
+            playIndex(start.coerceIn(items.indices))
+        }
+    }
+
+    fun toggleShuffle() {
+        shuffle = !shuffle
+        prefs.shuffle = shuffle
+        if (shuffle) {
+            unshuffled = queue.toList()
+            if (index >= 0) {
+                val rest = queue.drop(index + 1).shuffled()
+                while (queue.size > index + 1) queue.removeAt(queue.lastIndex)
+                queue.addAll(rest)
+            } else {
+                val all = queue.shuffled(); queue.clear(); queue.addAll(all)
+            }
+            message = "Aleatorio activado"
+        } else {
+            val orig = unshuffled
+            if (orig != null) {
+                val cur = current
+                val now = queue.toList()
+                val ordered = orig.filter { it in now } + now.filter { it !in orig }
+                queue.clear(); queue.addAll(ordered)
+                index = cur?.let { c -> ordered.indexOf(c) } ?: -1
+            }
+            unshuffled = null
+            message = "Aleatorio desactivado"
+        }
+    }
+
+    fun cycleRepeat() {
+        repeat = when (repeat) { RepeatMode.OFF -> RepeatMode.ALL; RepeatMode.ALL -> RepeatMode.ONE; RepeatMode.ONE -> RepeatMode.OFF }
+        prefs.repeat = repeat.name
+        message = when (repeat) {
+            RepeatMode.OFF -> "Repetir desactivado"
+            RepeatMode.ALL -> "Repetir toda la cola"
+            RepeatMode.ONE -> "Repetir esta canción"
+        }
+    }
+
+    fun removeFromQueue(i: Int) {
+        if (i !in queue.indices) return
+        val t = queue[i]
+        unshuffled = unshuffled?.let { it - t }
+        if (i == index) {
+            stopAll()
+            queue.removeAt(i)
+            if (queue.isEmpty()) { index = -1; isPlaying = false } else playIndex(i.coerceAtMost(queue.lastIndex))
+        } else {
+            queue.removeAt(i)
+            if (i < index) index--
+        }
+    }
+
+    fun clearQueue() {
+        stopAll()
+        queue.clear(); index = -1; isPlaying = false; positionMs = 0; durationMs = 0; unshuffled = null
+        autoplayRefs.clear(); autoplayJob?.cancel()
+    }
+
+    /** Botón siguiente (o cuando hay que saltar una canción). */
+    fun next() {
+        when {
+            index + 1 < queue.size -> playIndex(index + 1)
+            repeat != RepeatMode.OFF && queue.isNotEmpty() -> {
+                if (shuffle) { val all = queue.shuffled(); queue.clear(); queue.addAll(all) }
+                playIndex(0)
+            }
+            autoplay && current != null -> viewModelScope.launch {
+                busy = true
+                fetchAutoplay()?.join()
+                busy = false
+                if (index + 1 < queue.size) playIndex(index + 1)
+                else { isPlaying = false; message = "No encontré más canciones para seguir" }
+            }
+            else -> isPlaying = false
+        }
+    }
+
+    fun toggleAutoplay() {
+        autoplay = !autoplay
+        prefs.autoplay = autoplay
+        message = if (autoplay) "Autoplay activado: al terminar la cola seguirá con canciones parecidas" else "Autoplay desactivado"
+        if (autoplay) prefetchAutoplay()
+    }
+
+    /** Cuando suena la última canción de la cola, buscamos de antemano con qué seguir. */
+    private fun prefetchAutoplay() {
+        if (!autoplay || repeat != RepeatMode.OFF) return
+        if (index < 0 || index < queue.size - 1) return
+        fetchAutoplay()
+    }
+
+    private fun fetchAutoplay(): Job? {
+        autoplayJob?.takeIf { it.isActive }?.let { return it }
+        val seed = current ?: return null
+        autoplayJob = viewModelScope.launch {
+            val exclude = queue.map { Merge.key(it) }.toSet() + playLog.recentKeys(60)
+            val list = runCatching { recommender.autoplayFor(seed, exclude) }.getOrDefault(emptyList())
+            if (list.isNotEmpty() && autoplay) {
+                queue.addAll(list)
+                autoplayRefs.addAll(list.map { it.ref })
+                unshuffled = unshuffled?.let { it + list }
+            }
+        }
+        return autoplayJob
+    }
+
+    /** La canción terminó sola. */
+    private fun onTrackEnded() {
+        if (repeat == RepeatMode.ONE) playIndex(index) else next()
+    }
+
+    /** Una canción falló: se salta, pero sin quedarse en un ciclo infinito si todas fallan. */
+    private fun skipAfterError() {
+        errorStreak++
+        if (errorStreak >= queue.size.coerceAtLeast(1)) { isPlaying = false; errorStreak = 0; return }
+        if (index + 1 < queue.size || repeat == RepeatMode.ALL) next() else isPlaying = false
+    }
+
+    fun previous() {
+        if (positionMs > 3000 || index <= 0) seek(0) else playIndex(index - 1)
+    }
+
+    // ================= Reproducción =================
+
+    fun playIndex(i: Int) {
+        val t = queue.getOrNull(i) ?: return
+        val prev = current
+        index = i
+        positionMs = 0; durationMs = t.durationMs; isPlaying = false
+        playLog.add(t)
+        prefetchAutoplay()
+        if (prev != null && prev.source != t.source) stopSource(prev.source)
+        spotifyPoll?.cancel(); spotifyTicker?.cancel()
+        when (t.source) {
+            Source.SPOTIFY -> playSpotify(t)
+            Source.YOUTUBE -> {
+                ytPlayer?.load(t.ref)
+                ytWatchdog?.cancel()
+                ytWatchdog = viewModelScope.launch {
+                    delay(15_000)
+                    if (current?.ref == t.ref && !isPlaying && positionMs == 0L) {
+                        val yp = ytPlayer
+                        message = when {
+                            yp == null -> "El reproductor de YouTube no está disponible"
+                            !yp.ready -> "El reproductor de YouTube no cargó" +
+                                (yp.lastConsoleError?.let { " ($it)" } ?: ". Revisa tu conexión") + ". Reintentando…"
+                            else -> "YouTube no empezó a reproducir. Toca ▶ o prueba otro resultado"
+                        }
+                        if (yp != null && !yp.ready) { yp.reload(); yp.load(t.ref) }
+                    }
+                }
+            }
+            Source.SOUNDCLOUD -> scPlayer?.load(t.ref)
+            Source.LOCAL -> playLocal(t)
+        }
+    }
+
+    fun togglePlay() {
+        val t = current ?: return
+        val play = !isPlaying
+        when (t.source) {
+            Source.SPOTIFY -> viewModelScope.launch {
+                runCatching {
+                    if (spotifyViaRemote) { if (play) spotifyRemote.resume() else spotifyRemote.pause() }
+                    else { if (play) spotify.resume() else spotify.pause() }
+                }.onSuccess {
+                    isPlaying = play
+                    if (!spotifyViaRemote && play) startSpotifyPoll()
+                }.onFailure { message = if (spotifyViaRemote) spotifyRemote.explain(it) else it.message }
+            }
+            Source.YOUTUBE -> ytPlayer?.let { if (play) it.play() else it.pause() }
+            Source.SOUNDCLOUD -> scPlayer?.let { if (play) it.resume() else it.pause() }
+            Source.LOCAL -> localPlayer?.let { if (play) it.start() else it.pause(); isPlaying = play }
+        }
+    }
+
+    fun seek(ms: Long) {
+        val t = current ?: return
+        positionMs = ms
+        when (t.source) {
+            Source.SPOTIFY -> viewModelScope.launch {
+                runCatching { if (spotifyViaRemote) spotifyRemote.seek(ms) else spotify.seek(ms) }
+                spBase = ms; spStamp = SystemClock.elapsedRealtime()
+            }
+            Source.YOUTUBE -> ytPlayer?.seek(ms)
+            Source.SOUNDCLOUD -> scPlayer?.seek(ms)
+            Source.LOCAL -> localPlayer?.seekTo(ms.toInt())
+        }
+    }
+
+    private fun stopSource(s: Source) {
+        when (s) {
+            Source.SPOTIFY -> {
+                spotifyPoll?.cancel(); spotifyTicker?.cancel()
+                viewModelScope.launch { runCatching { if (spotifyViaRemote) spotifyRemote.pause() else spotify.pause() } }
+            }
+            Source.YOUTUBE -> { ytWatchdog?.cancel(); ytPlayer?.pause() }
+            Source.SOUNDCLOUD -> scPlayer?.stop()
+            Source.LOCAL -> { localPoll?.cancel(); localPlayer?.release(); localPlayer = null }
+        }
+    }
+
+    private fun stopAll() { current?.let { stopSource(it.source) } }
+
+    // ---------- Spotify ----------
+
+    /**
+     * 1º el SDK oficial (abre Spotify en segundo plano aunque esté cerrado, suena en este teléfono).
+     * 2º si no se puede, el método anterior por internet (Spotify Connect).
+     */
+    private fun playSpotify(t: Track) = viewModelScope.launch {
+        busy = true
+        val remoteResult = if (prefs.spotifyClientId.isNotBlank()) runCatching { spotifyRemote.play(t.ref) } else null
+        if (remoteResult?.isSuccess == true) {
+            spotifyViaRemote = true; spotifyRemoteOk = true
+            isPlaying = true; errorStreak = 0
+            spBase = 0; spStamp = SystemClock.elapsedRealtime()
+            startSpotifyTicker()
+        } else {
+            spotifyViaRemote = false
+            val reason = remoteResult?.exceptionOrNull()?.let { spotifyRemote.explain(it) }
+            runCatching { spotify.play(t.ref) }
+                .onSuccess {
+                    isPlaying = true; errorStreak = 0; startSpotifyPoll()
+                    if (reason != null && !spotifyRemoteOk) message = "Spotify por internet. Para que suene con Spotify cerrado: $reason"
+                }
+                .onFailure { message = reason ?: it.message }
+        }
+        busy = false
+    }
+
+    /** Eventos del SDK: cambia de canción, pausa, adelanta… */
+    private fun onSpotifyState(st: PlayerState) {
+        val t = current ?: return
+        if (t.source != Source.SPOTIFY || !spotifyViaRemote) return
+        val uri = st.track?.uri
+        if (uri != null && uri != t.ref) {
+            // Spotify pasó a otra canción por su cuenta: la nuestra terminó
+            if (durationMs > 0 && positionMs >= durationMs - 4000) onTrackEnded()
+            return
+        }
+        isPlaying = !st.isPaused
+        spBase = st.playbackPosition; spStamp = SystemClock.elapsedRealtime()
+        positionMs = spBase
+        st.track?.duration?.takeIf { it > 0 }?.let { durationMs = it }
+    }
+
+    /** El SDK avisa solo cuando algo cambia; entre avisos avanzamos la barra nosotros. */
+    private fun startSpotifyTicker() {
+        spotifyTicker?.cancel()
+        spotifyTicker = viewModelScope.launch {
+            while (isActive && current?.source == Source.SPOTIFY) {
+                delay(500)
+                if (isPlaying) {
+                    val p = spBase + (SystemClock.elapsedRealtime() - spStamp)
+                    positionMs = if (durationMs > 0) p.coerceAtMost(durationMs) else p
+                }
+            }
+        }
+    }
+
+    /** Método por internet: consultamos el estado cada segundo. */
+    private fun startSpotifyPoll() {
+        spotifyPoll?.cancel()
+        spotifyPoll = viewModelScope.launch {
+            var lastProgress = 0L
+            var lastDuration = 0L
+            delay(1200)
+            while (isActive) {
+                val t = current
+                if (t?.source != Source.SPOTIFY) break
+                val st = runCatching { spotify.state() }.getOrNull()
+                if (st != null) {
+                    val nearEnd = lastDuration > 0 && lastProgress >= lastDuration - 3000
+                    val ended = nearEnd && (st.uri != t.ref || (!st.playing && st.progressMs < lastProgress))
+                    if (ended) { onTrackEnded(); break }
+                    if (st.uri == t.ref) {
+                        isPlaying = st.playing
+                        positionMs = st.progressMs
+                        if (st.durationMs > 0) durationMs = st.durationMs
+                        lastProgress = st.progressMs; lastDuration = st.durationMs
+                    }
+                }
+                delay(1000)
+            }
+        }
+    }
+
+    /** Botón "Autorizar en la app de Spotify" de Ajustes. */
+    fun authorizeSpotifyRemote() {
+        if (prefs.spotifyClientId.isBlank()) { message = "Primero pega tu Client ID"; return }
+        viewModelScope.launch {
+            runCatching { spotifyRemote.authorize() }
+                .onSuccess { spotifyRemoteOk = true; message = "Spotify autorizado ✔ Ya suena aunque Spotify esté cerrado" }
+                .onFailure { message = spotifyRemote.explain(it) }
+        }
+    }
+
+    // ---------- Archivos del teléfono (sin señal) ----------
+
+    private fun playLocal(t: Track) {
+        localPoll?.cancel()
+        localPlayer?.release()
+        localPlayer = MediaPlayer().apply {
+            audioSessionId = fx.sessionId // el ecualizador está unido a esta sesión
+            setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            setOnPreparedListener { mp ->
+                mp.start(); this@MusicViewModel.isPlaying = true; errorStreak = 0; durationMs = mp.duration.toLong()
+                localPoll = viewModelScope.launch {
+                    while (isActive) { runCatching { positionMs = mp.currentPosition.toLong() }; delay(500) }
+                }
+            }
+            setOnCompletionListener { this@MusicViewModel.isPlaying = false; localPoll?.cancel(); onTrackEnded() }
+            setOnErrorListener { _, _, _ -> message = "No se pudo reproducir el archivo"; skipAfterError(); true }
+            runCatching { setDataSource(t.ref); prepareAsync() }
+                .onFailure { message = "El archivo ya no existe"; this@MusicViewModel.isPlaying = false }
+        }
+    }
+
+    fun importFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            var ok = 0
+            uris.forEach { u -> runCatching { library.import(u) }.onSuccess { ok++ }.onFailure { message = it.message } }
+            if (ok > 0) message = if (ok == 1) "1 canción guardada para escuchar sin señal" else "$ok canciones guardadas para escuchar sin señal"
+        }
+    }
+
+    fun download(t: Track) {
+        if (t.source != Source.SOUNDCLOUD || downloading.containsKey(t.ref)) return
+        if (library.isDownloaded(t.ref)) { message = "Ya está en Descargas"; return }
+        downloading[t.ref] = 0f
+        viewModelScope.launch {
+            runCatching { library.downloadSoundCloud(t, soundcloud.token()) { p -> viewModelScope.launch { downloading[t.ref] = p } } }
+                .onSuccess { message = "Descargada: ${it.title} ✔" }
+                .onFailure { message = it.message }
+            downloading.remove(t.ref)
+        }
+    }
+
+    fun deleteLocal(t: Track) {
+        queue.indexOfFirst { it.ref == t.ref }.takeIf { it >= 0 }?.let { removeFromQueue(it) }
+        library.delete(t)
+        results[Source.LOCAL]?.let { list -> results[Source.LOCAL] = list.filterNot { it.ref == t.ref } }
+    }
+
+    // ---------- YouTube ----------
+
+    override fun onYtReady() {}
+
+    override fun onYtState(state: Int) {
+        if (current?.source != Source.YOUTUBE) return
+        when (state) {
+            1 -> { isPlaying = true; errorStreak = 0; ytWatchdog?.cancel() }
+            2 -> isPlaying = false
+            0 -> { isPlaying = false; onTrackEnded() }
+        }
+    }
+
+    override fun onYtProgress(ms: Long) { if (current?.source == Source.YOUTUBE && isPlaying) positionMs = ms }
+    override fun onYtDuration(ms: Long) { if (current?.source == Source.YOUTUBE && ms > 0) durationMs = ms }
+
+    override fun onYtError(code: Int) {
+        if (current?.source != Source.YOUTUBE) return
+        ytWatchdog?.cancel()
+        message = when (code) {
+            101, 150 -> "Este video no permite reproducirse fuera de YouTube. Saltando…"
+            100 -> "El video no existe o es privado. Saltando…"
+            152, 153 -> "YouTube rechazó el reproductor (error $code). Saltando…"
+            else -> "YouTube no pudo reproducir este video (error $code). Saltando…"
+        }
+        skipAfterError()
+    }
+
+    // ---------- SoundCloud ----------
+
+    override fun onScPlaying(playing: Boolean) {
+        if (current?.source == Source.SOUNDCLOUD) { isPlaying = playing; if (playing) errorStreak = 0 }
+    }
+    override fun onScProgress(ms: Long) { if (current?.source == Source.SOUNDCLOUD) positionMs = ms }
+    override fun onScDuration(ms: Long) { if (current?.source == Source.SOUNDCLOUD && ms > 0) durationMs = ms }
+    override fun onScFinish() { if (current?.source == Source.SOUNDCLOUD) { isPlaying = false; onTrackEnded() } }
+    override fun onScError(msg: String) { if (current?.source == Source.SOUNDCLOUD) { message = msg; skipAfterError() } }
+
+    // ---------- Letras ----------
+
+    fun toggleLyrics() {
+        showLyrics = !showLyrics
+        prefs.showLyrics = showLyrics
+    }
+
+    private fun loadLyrics() {
+        val t = current ?: return
+        if (lyricsFor == t.ref) return
+        lyricsFor = t.ref
+        lyrics = null; lyricsLoading = true
+        viewModelScope.launch {
+            // Esperamos un poco a conocer la duración real (ayuda a encontrar la versión correcta)
+            if (durationMs <= 0) repeat(6) { if (durationMs <= 0) delay(500) }
+            val l = runCatching { lyricsService.get(t, durationMs) }.getOrNull()
+            if (current?.ref == t.ref) { lyrics = l; lyricsLoading = false }
+        }
+    }
+
+    // ---------- Playlists ----------
+
+    fun addToPlaylist(playlistId: String, t: Track) {
+        val name = playlists.get(playlistId)?.name ?: return
+        message = if (playlists.add(playlistId, t)) "Añadida a «$name»" else "Ya estaba en «$name»"
+    }
+
+    fun createPlaylistWith(name: String, t: Track?) {
+        val p = playlists.create(name, listOfNotNull(t))
+        message = if (t != null) "Playlist «${p.name}» creada con ${t.title}" else "Playlist «${p.name}» creada"
+    }
+
+    fun saveQueueAsPlaylist() {
+        if (queue.isEmpty()) return
+        val p = playlists.create("Mi cola ${java.text.SimpleDateFormat("d/M HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}", queue.toList())
+        message = "Cola guardada como «${p.name}»"
+    }
+
+    // ---------- Recomendados ----------
+
+    fun loadRecs() {
+        if (recsJob?.isActive == true) return
+        recsJob = viewModelScope.launch {
+            recsLoading = true
+            runCatching { recommender.build() }.onSuccess { list ->
+                recs.clear(); recs.addAll(list)
+                spotifyNeedsRelogin = recommender.spotifyNeedsRelogin
+            }
+            recsLoading = false
+        }
+    }
+
+    // ---------- Spotify login ----------
+
+    fun onSpotifyRedirect(uri: Uri) {
+        viewModelScope.launch {
+            runCatching { spotify.handleRedirect(uri) }
+                .onSuccess { spotifyLoggedIn = true; spotifyNeedsRelogin = false; message = "Spotify conectado ✔"; loadRecs() }
+                .onFailure { message = it.message }
+        }
+    }
+
+    fun spotifyLogout() { spotify.logout(); spotifyLoggedIn = false }
+
+    /** Vuelve a iniciar sesión para dar los permisos nuevos (historial y artistas favoritos). */
+    fun spotifyRelogin() { spotify.logout(); spotifyLoggedIn = false; spotify.startLogin() }
+
+    // ---------- Actualizaciones ----------
+
+    fun checkForUpdates(manual: Boolean) {
+        if (!updater.enabled) { if (manual) message = "Las actualizaciones se activan cuando la app se publica desde GitHub"; return }
+        if (checkingUpdate) return
+        checkingUpdate = true
+        viewModelScope.launch {
+            runCatching { updater.check() }
+                .onSuccess { u -> update = u; if (u == null && manual) message = "Ya tienes la última versión ✔" }
+                .onFailure { if (manual) message = "No se pudo revisar: ${it.message}" }
+            checkingUpdate = false
+        }
+    }
+
+    fun installUpdate() {
+        val u = update ?: return
+        if (!updater.canInstall()) {
+            message = "Activa «Permitir de esta fuente» y vuelve a tocar Actualizar"
+            updater.openInstallPermission(); return
+        }
+        if (updateProgress != null) return
+        updateProgress = 0f
+        viewModelScope.launch {
+            runCatching { updater.download(u) { p -> viewModelScope.launch { updateProgress = p } } }
+                .onSuccess { updater.install(it) }
+                .onFailure { message = it.message }
+            updateProgress = null
+        }
+    }
+
+    fun setGlobalEq(on: Boolean) {
+        if (!fx.setGlobal(on)) message = "Tu teléfono no permite ecualizar YouTube y SoundCloud"
+    }
+
+    fun onPlayersReleased() { ytPlayer = null; scPlayer = null }
+
+    override fun onCleared() {
+        localPlayer?.release(); localPlayer = null
+        spotifyRemote.disconnect()
+        fx.release()
+        PlaybackService.stop()
+        super.onCleared()
+    }
+}

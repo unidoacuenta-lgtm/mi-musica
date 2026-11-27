@@ -1,0 +1,208 @@
+package com.personal.mimusica
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Base64
+import androidx.browser.customtabs.CustomTabsIntent
+import kotlinx.coroutines.delay
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
+
+/**
+ * Spotify: login con PKCE (sin secreto), búsqueda con la Web API y reproducción
+ * controlando la app oficial de Spotify del teléfono (Spotify Connect, requiere Premium).
+ */
+class SpotifyService(private val context: Context, private val prefs: Prefs) {
+
+    companion object {
+        const val REDIRECT_URI = "mimusica://spotify-callback"
+        private const val SCOPES =
+            "user-read-playback-state user-modify-playback-state user-read-currently-playing " +
+                "user-top-read user-read-recently-played"
+        private const val API = "https://api.spotify.com/v1"
+        const val SPOTIFY_PACKAGE = "com.spotify.music"
+    }
+
+    val isConfigured get() = prefs.spotifyClientId.isNotBlank()
+    val isLoggedIn get() = prefs.spotifyRefresh.isNotBlank()
+
+    // ---------- Login ----------
+
+    fun startLogin() {
+        val bytes = ByteArray(48).also { SecureRandom().nextBytes(it) }
+        val verifier = b64(bytes)
+        prefs.spotifyVerifier = verifier
+        val challenge = b64(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
+        val url = "https://accounts.spotify.com/authorize".toHttpUrl().newBuilder()
+            .addQueryParameter("client_id", prefs.spotifyClientId)
+            .addQueryParameter("response_type", "code")
+            .addQueryParameter("redirect_uri", REDIRECT_URI)
+            .addQueryParameter("code_challenge_method", "S256")
+            .addQueryParameter("code_challenge", challenge)
+            .addQueryParameter("scope", SCOPES)
+            .build().toString()
+        val intent = CustomTabsIntent.Builder().build()
+        intent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        intent.launchUrl(context, Uri.parse(url))
+    }
+
+    /** Se llama cuando Spotify regresa a mimusica://spotify-callback?code=… */
+    suspend fun handleRedirect(uri: Uri) {
+        uri.getQueryParameter("error")?.let { throw ApiException("Spotify rechazó el acceso: $it") }
+        val code = uri.getQueryParameter("code") ?: throw ApiException("Spotify no devolvió código")
+        val form = FormBody.Builder()
+            .add("grant_type", "authorization_code")
+            .add("code", code)
+            .add("redirect_uri", REDIRECT_URI)
+            .add("client_id", prefs.spotifyClientId)
+            .add("code_verifier", prefs.spotifyVerifier)
+            .build()
+        saveTokens(Http.json(Request.Builder().url("https://accounts.spotify.com/api/token").post(form).build()))
+    }
+
+    fun logout() {
+        prefs.spotifyAccess = ""; prefs.spotifyRefresh = ""; prefs.spotifyExpiresAt = 0
+    }
+
+    private fun saveTokens(j: JSONObject) {
+        prefs.spotifyAccess = j.getString("access_token")
+        j.optString("refresh_token").takeIf { it.isNotBlank() }?.let { prefs.spotifyRefresh = it }
+        prefs.spotifyExpiresAt = System.currentTimeMillis() + j.optLong("expires_in", 3600) * 1000 - 60_000
+    }
+
+    private suspend fun token(): String {
+        if (!isLoggedIn) throw ApiException("Inicia sesión en Spotify en Ajustes")
+        if (System.currentTimeMillis() >= prefs.spotifyExpiresAt) {
+            val form = FormBody.Builder()
+                .add("grant_type", "refresh_token")
+                .add("refresh_token", prefs.spotifyRefresh)
+                .add("client_id", prefs.spotifyClientId)
+                .build()
+            saveTokens(Http.json(Request.Builder().url("https://accounts.spotify.com/api/token").post(form).build()))
+        }
+        return prefs.spotifyAccess
+    }
+
+    private suspend fun req(path: String) = Request.Builder().url(API + path).header("Authorization", "Bearer ${token()}")
+
+    // ---------- Búsqueda ----------
+
+    suspend fun search(q: String): List<Track> {
+        // Las apps en modo desarrollo de Spotify tienen un límite bajo de resultados por búsqueda:
+        // se piden 10 y, si Spotify rechaza el límite, se reintenta con su valor por defecto.
+        suspend fun run(limit: String?): List<Track> {
+            val url = "$API/search".toHttpUrl().newBuilder()
+                .addQueryParameter("q", q).addQueryParameter("type", "track")
+                .apply { limit?.let { addQueryParameter("limit", it) } }
+                .build()
+            val j = Http.json(Request.Builder().url(url).header("Authorization", "Bearer ${token()}").build())
+            return j.getJSONObject("tracks").getJSONArray("items").mapObjects(::toTrack)
+        }
+        return try {
+            run("10")
+        } catch (e: ApiException) {
+            if (e.message?.contains("limit", ignoreCase = true) == true) run(null) else throw e
+        }
+    }
+
+    data class ArtistInfo(val name: String, val genres: List<String>)
+
+    /** GET con límite; si Spotify rechaza el límite (modo desarrollo), reintenta sin él. */
+    private suspend fun getLimited(path: String, limit: Int): JSONObject {
+        val sep = if (path.contains('?')) "&" else "?"
+        return try {
+            Http.json(req("$path${sep}limit=$limit").build())
+        } catch (e: ApiException) {
+            if (e.message?.contains("limit", true) == true) Http.json(req(path).build()) else throw e
+        }
+    }
+
+    private fun artistOf(j: JSONObject) = ArtistInfo(
+        j.optString("name"),
+        j.optJSONArray("genres")?.let { g -> (0 until g.length()).map { g.optString(it) } }.orEmpty(),
+    )
+
+    /** Tus artistas más escuchados en Spotify (requiere el permiso user-top-read). */
+    suspend fun topArtists(): List<ArtistInfo> =
+        getLimited("/me/top/artists?time_range=medium_term", 10).getJSONArray("items").mapObjects(::artistOf)
+
+    /** Lo último que escuchaste en Spotify (en cualquier dispositivo). */
+    suspend fun recentlyPlayed(): List<Track> =
+        getLimited("/me/player/recently-played", 20).getJSONArray("items")
+            .mapObjects { it.optJSONObject("track")?.let(::toTrack) }
+            .distinctBy { it.ref }
+
+    suspend fun findArtist(name: String): ArtistInfo? {
+        val q = java.net.URLEncoder.encode(name, "UTF-8")
+        return getLimited("/search?type=artist&q=$q", 1).optJSONObject("artists")
+            ?.optJSONArray("items")?.optJSONObject(0)?.let(::artistOf)
+    }
+
+    suspend fun track(id: String): Track? = toTrack(Http.json(req("/tracks/$id").build()))
+
+    private fun toTrack(t: JSONObject): Track? {
+        val uri = t.optString("uri").ifBlank { return null }
+        val artists = t.optJSONArray("artists")?.mapObjects { it.optString("name") }?.joinToString(", ").orEmpty()
+        val images = t.optJSONObject("album")?.optJSONArray("images")
+        return Track(
+            Source.SPOTIFY, uri, t.optString("name"), artists,
+            images?.optJSONObject(images.length().coerceAtMost(2) - 1)?.optString("url")
+                ?: images?.optJSONObject(0)?.optString("url"),
+            t.optLong("duration_ms"),
+        )
+    }
+
+    // ---------- Reproducción (Spotify Connect) ----------
+
+    data class State(val uri: String?, val playing: Boolean, val progressMs: Long, val durationMs: Long)
+
+    private suspend fun devices(): List<JSONObject> =
+        Http.json(req("/me/player/devices").build()).getJSONArray("devices").mapObjects { it }
+
+    /** Busca un dispositivo; si no hay ninguno, abre la app de Spotify y espera a que aparezca. */
+    private suspend fun deviceId(): String {
+        fun pick(list: List<JSONObject>) =
+            list.firstOrNull { it.optBoolean("is_active") && !it.optBoolean("is_restricted") }
+                ?: list.firstOrNull { it.optString("type").equals("Smartphone", true) }
+                ?: list.firstOrNull()
+
+        pick(devices())?.let { return it.getString("id") }
+
+        val launch = context.packageManager.getLaunchIntentForPackage(SPOTIFY_PACKAGE)
+            ?: throw ApiException("Instala la app de Spotify para reproducir sus canciones")
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(launch)
+        repeat(12) {
+            delay(1000)
+            pick(devices())?.let { return it.getString("id") }
+        }
+        throw ApiException("Spotify no aparece como dispositivo. Abre Spotify, reproduce algo un segundo y vuelve a intentarlo")
+    }
+
+    suspend fun play(uri: String) {
+        val id = deviceId()
+        val body = JSONObject().put("uris", JSONArray().put(uri)).toString().toRequestBody()
+        Http.call(req("/me/player/play?device_id=$id").put(body).build())
+    }
+
+    suspend fun pause() = Http.call(req("/me/player/pause").put(ByteArray(0).toRequestBody()).build())
+    suspend fun resume() = Http.call(req("/me/player/play").put(ByteArray(0).toRequestBody()).build())
+    suspend fun seek(ms: Long) = Http.call(req("/me/player/seek?position_ms=$ms").put(ByteArray(0).toRequestBody()).build())
+
+    suspend fun state(): State? {
+        val body = Http.call(req("/me/player").build())
+        if (body.isBlank()) return null
+        val j = JSONObject(body)
+        val item = j.optJSONObject("item")
+        return State(item?.optString("uri"), j.optBoolean("is_playing"), j.optLong("progress_ms"), item?.optLong("duration_ms") ?: 0)
+    }
+
+    private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+}

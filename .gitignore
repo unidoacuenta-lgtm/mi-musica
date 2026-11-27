@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+# La llave de firma NUNCA se sube al repositorio (va como secreto de GitHub Actions)
+firma/
+*.keystore
+*.jks
+MiMusica.apk
+MiMusica-codigo.zip
