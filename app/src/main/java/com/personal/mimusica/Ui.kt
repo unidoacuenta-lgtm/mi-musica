@@ -9,6 +9,8 @@ import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
@@ -106,7 +108,8 @@ import coil.request.ImageRequest
 
 // ======================= Estilo =======================
 
-private val Accent = Color(0xFF9D8CFF)
+/** Color principal: lo elige el usuario en Personalizar (se redibuja al instante). */
+private val Accent: Color get() = Look.accent
 private val TextMain = Color(0xFFF5F3FF)
 private val TextDim = Color(0xB3E6E1FF)
 private val TextFaint = Color(0x73E6E1FF)
@@ -123,8 +126,9 @@ private val AppColors = darkColorScheme(
 )
 
 /** Efecto vidrio: relleno translúcido + borde de luz. */
-fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), strength: Float = 1f): Modifier =
-    this
+fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), strength0: Float = 1f): Modifier {
+    val strength = strength0 * Look.glass
+    return this
         .clip(shape)
         .background(
             Brush.verticalGradient(
@@ -134,19 +138,20 @@ fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), strength: Float = 1
         .border(
             1.dp,
             Brush.linearGradient(
-                listOf(Color.White.copy(alpha = 0.32f * strength), Color.White.copy(alpha = 0.04f))
+                listOf(Color.White.copy(alpha = (0.32f * strength).coerceAtMost(0.7f)), Color.White.copy(alpha = 0.04f))
             ),
             shape,
         )
+}
 
-private enum class Screen { HOME, PLAYLISTS, PLAYLIST, REMOTE, LIBRARY, SETTINGS, QUEUE, EQ }
+private enum class Screen { HOME, PLAYLISTS, PLAYLIST, REMOTE, LIBRARY, SETTINGS, QUEUE, EQ, LOOK }
 private val TOP_LEVEL = setOf(Screen.HOME, Screen.PLAYLISTS, Screen.LIBRARY, Screen.SETTINGS)
 
 // ======================= App =======================
 
 @Composable
 fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean = false) {
-    MaterialTheme(colorScheme = AppColors) {
+    MaterialTheme(colorScheme = AppColors.copy(primary = Accent)) {
         val stack = remember { mutableStateListOf(Screen.HOME) }
         val screen = stack.last()
         var openPlaylist by remember { mutableStateOf<String?>(null) }
@@ -187,7 +192,8 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean
                             Screen.REMOTE -> RemotePlaylistScreen(vm, onBack = { back() })
                             Screen.LIBRARY -> LibraryScreen(vm, onBack = { back() })
                             Screen.QUEUE -> QueueScreen(vm, onBack = { back() })
-                            Screen.SETTINGS -> SettingsScreen(vm, onBack = { back() }, onEq = { go(Screen.EQ) })
+                            Screen.SETTINGS -> SettingsScreen(vm, onBack = { back() }, onEq = { go(Screen.EQ) }, onLook = { go(Screen.LOOK) })
+                            Screen.LOOK -> LookScreen(vm, onBack = { back() })
                             Screen.EQ -> EqualizerScreen(vm, onBack = { back() })
                         }
                     }
@@ -225,7 +231,7 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean
 /** Barra de navegación inferior (Inicio · Playlists · Descargas · Ajustes). */
 @Composable
 private fun BottomNav(screen: Screen, onSelect: (Screen) -> Unit) {
-    val sel = when (screen) { Screen.PLAYLIST, Screen.REMOTE -> Screen.PLAYLISTS; Screen.EQ -> Screen.SETTINGS; Screen.QUEUE -> Screen.HOME; else -> screen }
+    val sel = when (screen) { Screen.PLAYLIST, Screen.REMOTE -> Screen.PLAYLISTS; Screen.EQ, Screen.LOOK -> Screen.SETTINGS; Screen.QUEUE -> Screen.HOME; else -> screen }
     Row(
         Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp).fillMaxWidth().height(62.dp)
             .glass(RoundedCornerShape(22.dp)).background(Color(0x40120F22)),
@@ -253,33 +259,42 @@ private fun BottomNav(screen: Screen, onSelect: (Screen) -> Unit) {
 // ======================= Fondo =======================
 
 @Composable
-private fun GlassBackground(artwork: String?, tint: Color?) {
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF14102A), Color(0xFF0B0A14), Color(0xFF07070C))))) {
-        // Manchas de color difuminadas
-        Canvas(Modifier.fillMaxSize()) {
+private fun GlassBackground(artwork: String?, tint: Color?, forceArtwork: Boolean = false) {
+    val ctx = LocalContext.current
+    val mode = if (forceArtwork && artwork != null) BgMode.ARTWORK else Look.bgMode
+    val grad = Look.gradients.getOrElse(if (mode == BgMode.GRADIENT) Look.gradient else 0) { Look.gradients[0] }.second
+    // Desenfoque = imagen pequeña estirada (no se recalcula en cada cuadro; el scroll va fluido)
+    val px = (24 + (1f - Look.blur) * 700).toInt()
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(grad))) {
+        if (mode != BgMode.PHOTO) Canvas(Modifier.fillMaxSize()) {
             fun orb(c: Color, x: Float, y: Float, r: Float) = drawCircle(
                 Brush.radialGradient(listOf(c, Color.Transparent), center = Offset(size.width * x, size.height * y), radius = size.minDimension * r),
                 radius = size.minDimension * r, center = Offset(size.width * x, size.height * y),
             )
-            orb(Color(0x667C4DFF), 0.1f, 0.08f, 0.9f)
+            orb(Look.accent.copy(alpha = 0.40f), 0.1f, 0.08f, 0.9f)
             orb((tint ?: Color(0xFFFF5500)).copy(alpha = 0.30f), 0.95f, 0.45f, 0.8f)
             orb(Color(0x4400C2FF), 0.2f, 0.95f, 0.8f)
         }
-        // Portada actual muy difuminada (como Apple Music / Spotify)
-        // Portada en miniatura (24 px) estirada: da el mismo efecto difuminado sin recalcular
-        // un desenfoque en cada cuadro (eso era lo que trababa el scroll).
-        val ctx = LocalContext.current
-        Crossfade(artwork, label = "bg") { art ->
-            if (art != null) {
-                val req = remember(art) { ImageRequest.Builder(ctx).data(art).size(24).allowHardware(true).build() }
-                AsyncImage(
-                    model = req, contentDescription = null, contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.High,
-                    modifier = Modifier.fillMaxSize().alpha(0.5f),
-                )
+        when (mode) {
+            BgMode.ARTWORK -> Crossfade(artwork, label = "bg") { art ->
+                if (art != null) {
+                    val req = remember(art, px) { ImageRequest.Builder(ctx).data(art).size(px).allowHardware(true).build() }
+                    AsyncImage(req, null, contentScale = ContentScale.Crop, filterQuality = FilterQuality.High,
+                        modifier = Modifier.fillMaxSize().alpha(0.55f))
+                }
             }
+            BgMode.PHOTO -> Look.photo?.let { path ->
+                val req = remember(path, px) { ImageRequest.Builder(ctx).data(java.io.File(path)).size(px).allowHardware(true).build() }
+                AsyncImage(req, null, contentScale = ContentScale.Crop, filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
+            }
+            BgMode.GRADIENT -> {}
         }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x660B0A14), Color(0xAA0B0A14), Color(0xE607070C)))))
+        // Oscurecer (para que el texto se lea bien)
+        val d = Look.dim
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+            Color(0xFF0B0A14).copy(alpha = d * 0.7f), Color(0xFF0B0A14).copy(alpha = (d * 1.1f).coerceAtMost(1f)),
+            Color(0xFF07070C).copy(alpha = (d * 1.5f).coerceAtMost(1f)),
+        ))))
     }
 }
 
@@ -321,7 +336,7 @@ private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -
         ) {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Mi Música", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    Text(Look.title, color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("Spotify · SoundCloud · YouTube", color = TextFaint, fontSize = 13.sp)
                 }
                 GlassIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "Cola", onQueue, badge = vm.queue.size)
@@ -736,7 +751,7 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
     // 0 = portada completa · 1 = portada a la izquierda y letra a la derecha
     val p by animateFloatAsState(if (vm.showLyrics) 1f else 0f, tween(520, easing = FastOutSlowInEasing), label = "lyrics")
     Box(Modifier.fillMaxSize()) {
-        GlassBackground(t.artwork, t.source.color)
+        GlassBackground(t.artwork, t.source.color, forceArtwork = Look.nowPlayingArtwork)
         Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Cerrar", onClose)
@@ -1575,6 +1590,131 @@ private fun VerticalSlider(value: Float, enabled: Boolean, onChange: (Float) -> 
     }
 }
 
+// ======================= Personalizar =======================
+
+@Composable
+private fun LookScreen(vm: MusicViewModel, onBack: () -> Unit) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { vm.setBackgroundPhoto(it) }
+    var confirmReset by remember { mutableStateOf(false) }
+    val save = { vm.saveLook() }
+    val sliderColors = SliderDefaults.colors(thumbColor = TextMain, activeTrackColor = Accent, inactiveTrackColor = Color.White.copy(alpha = 0.15f))
+    Column(Modifier.fillMaxSize()) {
+        TopBar("Personalizar", onBack) {
+            TextButton(onClick = { confirmReset = true }) { Text("Restablecer", color = TextDim) }
+        }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // ---- Fondo ----
+            Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Fondo", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(BgMode.ARTWORK to "Portada", BgMode.PHOTO to "Tu foto", BgMode.GRADIENT to "Degradado").forEach { (m, label) ->
+                        val on = Look.bgMode == m
+                        Text(label, color = if (on) Color(0xFF14102B) else TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f).clip(CircleShape)
+                                .background(if (on) TextMain else Color.White.copy(alpha = 0.08f))
+                                .clickable {
+                                    if (m == BgMode.PHOTO && Look.photo == null) picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    else { Look.bgMode = m; save() }
+                                }.padding(vertical = 10.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+                when (Look.bgMode) {
+                    BgMode.ARTWORK -> Text("Usa la portada de la canción que está sonando.", color = TextFaint, fontSize = 13.sp)
+                    BgMode.PHOTO -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.08f))) {
+                            Look.photo?.let { AsyncImage(java.io.File(it), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        OutlinedButton(onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            shape = CircleShape, border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))) {
+                            Icon(Icons.Rounded.Image, null, tint = TextMain); Spacer(Modifier.width(6.dp)); Text("Elegir otra foto", color = TextMain)
+                        }
+                    }
+                    BgMode.GRADIENT -> FlowRowSimple(Look.gradients.indices.toList()) { gi ->
+                        val (name, cols) = Look.gradients[gi]
+                        val on = Look.gradient == gi
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { Look.gradient = gi; save() }) {
+                            Box(Modifier.size(58.dp).clip(RoundedCornerShape(14.dp)).background(Brush.verticalGradient(cols))
+                                .border(if (on) 3.dp else 1.dp, if (on) Accent else Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp)))
+                            Text(name, color = if (on) TextMain else TextFaint, fontSize = 11.sp)
+                        }
+                    }
+                }
+                if (Look.bgMode != BgMode.GRADIENT) {
+                    Row { Text("Desenfoque", color = TextDim, modifier = Modifier.weight(1f)); Text("${(Look.blur * 100).toInt()}%", color = TextFaint, fontSize = 13.sp) }
+                    Slider(Look.blur, { Look.blur = it }, onValueChangeFinished = save, colors = sliderColors)
+                }
+                Row { Text("Oscurecer", color = TextDim, modifier = Modifier.weight(1f)); Text("${(Look.dim * 100).toInt()}%", color = TextFaint, fontSize = 13.sp) }
+                Slider(Look.dim, { Look.dim = it }, onValueChangeFinished = save, colors = sliderColors)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Portada en «Reproduciendo»", color = TextMain)
+                        Text("Al abrir la canción, el fondo es su portada", color = TextFaint, fontSize = 12.sp)
+                    }
+                    Switch(Look.nowPlayingArtwork, { Look.nowPlayingArtwork = it; save() },
+                        colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Color.White))
+                }
+            }
+
+            // ---- Color ----
+            Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Color principal", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                FlowRowSimple(Look.swatches) { c ->
+                    val on = Look.accent == c
+                    Box(Modifier.size(40.dp).clip(CircleShape).background(c)
+                        .border(if (on) 3.dp else 0.dp, if (on) TextMain else Color.Transparent, CircleShape)
+                        .clickable { Look.accent = c; save() }, contentAlignment = Alignment.Center) {
+                        if (on) Icon(Icons.Rounded.Check, null, tint = Color(0xFF14102B), modifier = Modifier.size(20.dp))
+                    }
+                }
+                Text("O elige cualquier tono:", color = TextFaint, fontSize = 13.sp)
+                var hue by remember { mutableFloatStateOf(run { val hsv = FloatArray(3); android.graphics.Color.colorToHSV(Look.accent.toArgb(), hsv); hsv[0] }) }
+                Box(contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(10.dp).clip(CircleShape)
+                        .background(Brush.horizontalGradient((0..6).map { Color.hsv(it * 60f % 360f, 0.6f, 1f) })))
+                    Slider(hue / 360f, { hue = it * 360f; Look.accent = Color.hsv(hue, 0.6f, 1f) }, onValueChangeFinished = save,
+                        colors = SliderDefaults.colors(thumbColor = Color.hsv(hue, 0.6f, 1f), activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent))
+                }
+                // Vista previa
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Pill(Icons.Rounded.Lyrics, "Letra", true) {}
+                    Pill(Icons.Rounded.AllInclusive, "Autoplay", false) {}
+                    Icon(Icons.Rounded.Shuffle, null, tint = Accent)
+                    Text("Así se ve", color = Accent, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // ---- Vidrio ----
+            Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row { Text("Efecto vidrio", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(when { Look.glass < 0.75f -> "Sutil"; Look.glass > 1.3f -> "Intenso"; else -> "Normal" }, color = TextFaint, fontSize = 13.sp) }
+                Slider((Look.glass - 0.4f) / 1.4f, { Look.glass = 0.4f + it * 1.4f }, onValueChangeFinished = save, colors = sliderColors)
+            }
+
+            // ---- Nombre ----
+            Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Nombre de la app", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                var name by remember { mutableStateOf(Look.title) }
+                OutlinedTextField(name, { name = it.take(24); Look.title = name.ifBlank { "Mi Música" }; save() }, singleLine = true,
+                    label = { Text("Título de la pantalla de inicio") }, shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Color.White.copy(alpha = 0.2f)),
+                    modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+    if (confirmReset) AlertDialog(
+        onDismissRequest = { confirmReset = false },
+        title = { Text("¿Restablecer la apariencia?") }, text = { Text("Vuelve el fondo, color, vidrio y nombre originales.") },
+        confirmButton = { TextButton(onClick = { confirmReset = false; vm.resetLook() }) { Text("Restablecer") } },
+        dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancelar") } },
+        containerColor = Color(0xF21C1930),
+    )
+}
+
 // ======================= Cola =======================
 
 @Composable
@@ -1637,12 +1777,29 @@ private fun QueueScreen(vm: MusicViewModel, onBack: () -> Unit) {
 // ======================= Ajustes =======================
 
 @Composable
-private fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit, onEq: () -> Unit) {
+private fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit, onEq: () -> Unit, onLook: () -> Unit) {
     val ctx = LocalContext.current
     val p = vm.prefs
     Column(Modifier.fillMaxSize()) {
         TopBar("Ajustes", onBack) {}
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                        .background(Brush.linearGradient(listOf(Accent.copy(alpha = 0.45f), Color.White.copy(alpha = 0.06f))))
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))
+                        .clickable(onClick = onLook).padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Palette, null, tint = TextMain)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Personalizar", color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text("Fondo, foto, colores, vidrio y nombre", color = TextDim, fontSize = 13.sp)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, tint = TextDim)
+                }
+            }
             item {
                 Row(
                     Modifier.fillMaxWidth().glass().clickable(onClick = onEq).padding(18.dp),

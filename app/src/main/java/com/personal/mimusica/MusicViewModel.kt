@@ -162,6 +162,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     private var localPoll: Job? = null
 
     init {
+        Look.load(prefs)
         checkForUpdates(manual = false)
         loadRecs()
         spotifyRemote.onState = { st -> viewModelScope.launch { onSpotifyState(st) } }
@@ -844,6 +845,30 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     fun disconnectYouTube() {
         ytAuth.forget(); ytLinked = false
         remotePlaylists.removeAll { it.source == Source.YOUTUBE }
+    }
+
+    // ---------- Personalizar ----------
+
+    fun saveLook() = Look.save(prefs)
+    fun resetLook() { Look.photo?.let { java.io.File(it).delete() }; Look.reset(prefs) }
+
+    /** Copia la foto elegida a la app (para que siga aunque la borres de la galería). */
+    fun setBackgroundPhoto(uri: Uri?) {
+        uri ?: return
+        viewModelScope.launch {
+            runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val app = getApplication<Application>()
+                    val f = java.io.File(app.filesDir, "fondo_${System.currentTimeMillis()}.jpg")
+                    app.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { i.copyTo(it) } }
+                        ?: throw ApiException("No se pudo leer la foto")
+                    f
+                }
+            }.onSuccess { f ->
+                Look.photo?.let { old -> if (old != f.absolutePath) java.io.File(old).delete() }
+                Look.photo = f.absolutePath; Look.bgMode = BgMode.PHOTO; saveLook()
+            }.onFailure { message = it.message }
+        }
     }
 
     fun saveQueueAsPlaylist() {

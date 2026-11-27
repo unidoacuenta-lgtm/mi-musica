@@ -166,6 +166,11 @@ class Prefs(context: Context) {
         get() = p.getBoolean("yt_linked", false)
         set(v) = p.edit().putBoolean("yt_linked", v).apply()
 
+    /** Apariencia personalizada (JSON, ver Look). */
+    var look: String
+        get() = p.getString("look", "")!!
+        set(v) = p.edit().putString("look", v).apply()
+
     var history: List<String>
         get() = p.getString("history", "")!!.split('\n').filter { it.isNotBlank() }
         set(v) = p.edit().putString("history", v.take(12).joinToString("\n")).apply()
