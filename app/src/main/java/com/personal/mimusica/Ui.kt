@@ -2013,6 +2013,9 @@ private fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit, onEq: () -> U
                             colors = ButtonDefaults.buttonColors(containerColor = Source.YOUTUBE.color, contentColor = Color.White)) {
                             Text("Conectar mi cuenta de YouTube", fontWeight = FontWeight.SemiBold)
                         }
+                        vm.ytError?.let { err ->
+                            Text("⚠ $err", color = Color(0xFFFFB4A8), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
                     }
                 }
             }

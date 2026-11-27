@@ -840,18 +840,21 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
                     if (pi != null) ytAuthIntent = pi
                     else { ytLinked = true; ytNeedsConnect = false; message = "YouTube conectado ✔"; loadLibrary(force = true) }
                 }
-                .onFailure { message = ytAuth.explain(it) }
+                .onFailure { ytError = ytAuth.explain(it); message = ytError }
         }
     }
 
-    fun onYouTubeAuthResult(data: Intent?) {
+    fun onYouTubeAuthResult(resultCode: Int, data: Intent?) {
         ytAuthIntent = null
-        if (ytAuth.finish(data)) {
+        val error = ytAuth.finish(resultCode, data)
+        if (error == null) {
             ytLinked = true; ytNeedsConnect = false
             message = "YouTube conectado ✔"
             loadLibrary(force = true)
-        } else message = "No se conectó YouTube"
+        } else { ytError = error; message = "No se conectó YouTube: $error" }
     }
+    /** Último motivo por el que no se conectó YouTube (se muestra en Ajustes). */
+    var ytError by mutableStateOf<String?>(null)
 
     fun disconnectYouTube() {
         ytAuth.forget(); ytLinked = false

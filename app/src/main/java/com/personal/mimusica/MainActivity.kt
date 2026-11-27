@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
     // Ventana de Google para conectar YouTube (me gusta y playlists)
     private val ytAuthLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()
-    ) { res -> vm.onYouTubeAuthResult(res.data) }
+    ) { res -> vm.onYouTubeAuthResult(res.resultCode, res.data) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
             snapshotFlow { vm.ytAuthIntent }.collect { pi ->
                 if (pi != null) runCatching {
                     ytAuthLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
-                }.onFailure { vm.onYouTubeAuthResult(null) }
+                }.onFailure { vm.onYouTubeAuthResult(-99, null) }
             }
         }
     }

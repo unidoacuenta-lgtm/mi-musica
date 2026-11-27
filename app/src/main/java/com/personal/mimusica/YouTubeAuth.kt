@@ -52,20 +52,33 @@ class YouTubeAuth(private val context: Context, private val prefs: Prefs) {
     }
 
     /** Resultado de la ventana de Google. */
-    fun finish(data: Intent?): Boolean = runCatching {
-        save(Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data)) != null
-    }.getOrDefault(false)
+    /** Resultado de la ventana de Google: null si se conectó; si no, el motivo para mostrarlo. */
+    fun finish(resultCode: Int, data: Intent?): String? {
+        if (data == null) {
+            return if (resultCode == android.app.Activity.RESULT_CANCELED) "Se canceló la conexión con Google (código $resultCode). " +
+                "Si elegiste tu cuenta y aun así se cerró, revisa en Google Cloud el ID de cliente de Android (paquete y SHA-1) y que tu correo esté como usuario de prueba"
+            else "Google no devolvió respuesta (código $resultCode)"
+        }
+        return try {
+            if (save(Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data)) != null) null
+            else "Google no dio el permiso de YouTube. Vuelve a intentarlo y acepta el permiso"
+        } catch (e: Exception) { explain(e) }
+    }
 
     fun forget() { token = null; expiresAt = 0; prefs.ytLinked = false }
 
     fun explain(e: Throwable): String {
+        val code = (e as? com.google.android.gms.common.api.ApiException)?.statusCode
         val msg = e.message.orEmpty()
         return when {
-            msg.contains("10:") || msg.contains("DEVELOPER_ERROR") ->
-                "Google no reconoce la app: revisa el ID de cliente de Android (paquete y SHA1) en Google Cloud"
-            msg.contains("16:") || msg.contains("CANCELED", true) -> "Cancelaste la conexión con Google"
-            msg.contains("7:") || msg.contains("NETWORK") -> "Sin conexión a internet"
-            else -> "No se pudo conectar con Google: $msg"
+            code == 10 || msg.contains("10:") || msg.contains("DEVELOPER_ERROR") ->
+                "Google no reconoce la app (error 10). Falta el «ID de cliente de Android» en Google Cloud o el paquete/SHA-1 no coinciden " +
+                    "(Ajustes → YouTube, paso 6). Debe estar en el MISMO proyecto que tu clave de API"
+            code == 16 || msg.contains("16:") || msg.contains("CANCELED", true) ->
+                "Google canceló la conexión (error 16). Revisa que tu correo esté en «Usuarios de prueba» (Ajustes → YouTube, paso 5)"
+            code == 7 || msg.contains("7:") || msg.contains("NETWORK") -> "Sin conexión a internet (error 7)"
+            msg.contains("access_denied", true) -> "Google negó el acceso: agrega tu correo en «Usuarios de prueba» (paso 5)"
+            else -> "No se pudo conectar con Google${code?.let { " (error $it)" } ?: ""}: $msg"
         }
     }
 }
