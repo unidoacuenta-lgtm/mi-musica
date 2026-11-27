@@ -63,6 +63,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import android.view.View
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -281,71 +286,78 @@ private fun GlassBackground(artwork: String?, tint: Color?) {
 @Composable
 private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -> Unit) {
     val focus = LocalFocusManager.current
+    val density = LocalDensity.current
     var focused by remember { mutableStateOf(false) }
     var field by remember { mutableStateOf(TextFieldValue(vm.query, TextRange(vm.query.length))) }
     // Si la búsqueda cambia desde fuera (historial, enlace compartido…), la barra lo refleja
     LaunchedEffect(vm.query) { if (vm.query != field.text) field = TextFieldValue(vm.query, TextRange(vm.query.length)) }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Mi Música", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                Text("Spotify · SoundCloud · YouTube", color = TextFaint, fontSize = 13.sp)
-            }
-            GlassIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "Cola", onQueue, badge = vm.queue.size)
-        }
 
-        // Barra de búsqueda
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 14.dp).fillMaxWidth().height(54.dp).glass(RoundedCornerShape(27.dp)),
-            verticalAlignment = Alignment.CenterVertically,
+    // Encabezado que se esconde al bajar y reaparece al subir
+    var headerH by remember { mutableIntStateOf(0) }
+    var headerOffset by remember { mutableFloatStateOf(0f) } // 0 = visible · -headerH = escondido
+    val scrollConn = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                headerOffset = (headerOffset + available.y).coerceIn(-headerH.toFloat(), 0f)
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(focused) { if (focused) headerOffset = 0f }
+    LaunchedEffect(vm.lastSearched) { headerOffset = 0f }
+    val topPad = with(density) { headerH.toDp() }
+
+    Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(scrollConn)) {
+        if (!vm.searchedOnce || vm.query.isBlank()) HomeEmpty(vm, onSettings, topPad) else Results(vm, topPad)
+
+        // ---- Encabezado: título + barra de búsqueda (+ filtros) ----
+        Column(
+            Modifier.fillMaxWidth()
+                .onSizeChanged { headerH = it.height }
+                .offset { IntOffset(0, headerOffset.roundToInt()) }
+                .background(Brush.verticalGradient(0f to Color(0xF20D0B18), 0.75f to Color(0xD90D0B18), 1f to Color.Transparent))
         ) {
-            Icon(Icons.Rounded.Search, null, tint = TextDim, modifier = Modifier.padding(start = 18.dp, end = 10.dp))
-            Box(Modifier.weight(1f)) {
-                if (vm.query.isEmpty()) Text("Canción, artista o enlace…", color = TextFaint, fontSize = 16.sp)
-                BasicTextField(
-                    value = field, onValueChange = { field = it; if (it.text != vm.query) vm.onQueryChange(it.text) }, singleLine = true,
-                    textStyle = LocalTextStyle.current.copy(color = TextMain, fontSize = 16.sp),
-                    cursorBrush = SolidColor(Accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); vm.search(field.text) }),
-                    modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
-                )
-            }
-            if (vm.query.isNotEmpty()) {
-                IconButton(onClick = { vm.onQueryChange("") }) { Icon(Icons.Rounded.Close, "Borrar", tint = TextDim) }
-            } else Spacer(Modifier.width(14.dp))
-        }
-
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-        Column(Modifier.fillMaxSize()) {
-
-        // Filtros
-        val chips = listOf<Source?>(null) + Source.entries
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(chips) { s ->
-                val selected = vm.filter == s
-                val count = if (s == null) vm.results.values.sumOf { it.size } else vm.results[s]?.size ?: 0
-                Row(
-                    Modifier.height(36.dp)
-                        .then(if (selected) Modifier.clip(CircleShape).background(TextMain) else Modifier.glass(CircleShape))
-                        .clickable { vm.filter = s }.padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (s != null) { Box(Modifier.size(8.dp).clip(CircleShape).background(s.color)); Spacer(Modifier.width(7.dp)) }
-                    Text(s?.label ?: "Todo", color = if (selected) Color(0xFF14102B) else TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    if (vm.searchedOnce && count > 0) Text("  $count", color = if (selected) Color(0x9914102B) else TextFaint, fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Mi Música", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    Text("Spotify · SoundCloud · YouTube", color = TextFaint, fontSize = 13.sp)
                 }
+                GlassIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "Cola", onQueue, badge = vm.queue.size)
             }
+            Row(
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp).fillMaxWidth().height(54.dp).glass(RoundedCornerShape(27.dp)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Search, null, tint = TextDim, modifier = Modifier.padding(start = 18.dp, end = 10.dp))
+                Box(Modifier.weight(1f)) {
+                    if (vm.query.isEmpty()) Text("Canción, artista o enlace…", color = TextFaint, fontSize = 16.sp)
+                    BasicTextField(
+                        value = field, onValueChange = { field = it; if (it.text != vm.query) vm.onQueryChange(it.text) }, singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(color = TextMain, fontSize = 16.sp),
+                        cursorBrush = SolidColor(Accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); vm.search(field.text) }),
+                        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+                    )
+                }
+                if (vm.query.isNotEmpty()) {
+                    IconButton(onClick = { vm.onQueryChange("") }) { Icon(Icons.Rounded.Close, "Borrar", tint = TextDim) }
+                }
+                val hasResults = vm.searchedOnce && vm.query.isNotBlank() && vm.results.values.any { it.isNotEmpty() }
+                if (hasResults && !focused) FilterButton(vm) else if (vm.query.isEmpty()) Spacer(Modifier.width(14.dp))
+            }
+            if (vm.searching) LinearProgressIndicator(
+                Modifier.fillMaxWidth().padding(horizontal = 28.dp).height(2.dp).clip(CircleShape),
+                color = Accent, trackColor = Color.Transparent,
+            ) else Spacer(Modifier.height(2.dp))
         }
-        Spacer(Modifier.height(8.dp))
-        if (vm.searching) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(2.dp).clip(CircleShape), color = Accent, trackColor = Color.Transparent)
 
-        if (!vm.searchedOnce || vm.query.isBlank()) HomeEmpty(vm, onSettings) else Results(vm)
-        }
-
-        // Autocompletado (encima del contenido mientras escribes)
+        // ---- Autocompletado (debajo de la barra mientras escribes) ----
         val showSuggest = focused && vm.query.isNotBlank() && vm.query.trim() != vm.lastSearched && vm.suggestions.isNotEmpty()
-        androidx.compose.animation.AnimatedVisibility(visible = showSuggest, enter = fadeIn() + slideInVertically { -it / 6 }, exit = fadeOut()) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showSuggest, enter = fadeIn() + slideInVertically { -it / 6 }, exit = fadeOut(),
+            modifier = Modifier.padding(top = topPad),
+        ) {
             SuggestionsPanel(
                 vm,
                 onPick = { s ->
@@ -358,6 +370,46 @@ private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -
                 },
             )
         }
+    }
+}
+
+/** Botón de filtros dentro de la barra: Todo / cada app con resultados. */
+@Composable
+private fun FilterButton(vm: MusicViewModel) {
+    var open by remember { mutableStateOf(false) }
+    val f = vm.filter
+    Box(Modifier.padding(end = 6.dp)) {
+        Row(
+            Modifier.height(40.dp).clip(CircleShape)
+                .background(if (f != null) TextMain else Color.White.copy(alpha = 0.10f))
+                .clickable { open = true }.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (f != null) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(f.color)); Spacer(Modifier.width(6.dp))
+                Text(f.label, color = Color(0xFF14102B), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            } else {
+                Icon(Icons.Rounded.Tune, "Filtros", tint = TextMain, modifier = Modifier.size(20.dp))
+            }
+        }
+        DropdownMenu(open, onDismissRequest = { open = false }, containerColor = Color(0xF21C1930), shape = RoundedCornerShape(16.dp)) {
+            val total = vm.results.values.sumOf { it.size }
+            val options = listOf<Source?>(null) + Source.entries.filter { vm.results[it].orEmpty().isNotEmpty() }
+            options.forEach { s ->
+                val count = if (s == null) total else vm.results[s]?.size ?: 0
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(s?.label ?: "Todo", fontWeight = if (f == s) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f, fill = false))
+                            Spacer(Modifier.width(10.dp))
+                            Text("$count", color = TextFaint, fontSize = 13.sp)
+                        }
+                    },
+                    leadingIcon = { if (s != null) SourceDot(s, Modifier.size(10.dp)) else Icon(Icons.Rounded.AllInclusive, null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = { if (f == s) Icon(Icons.Rounded.Check, null, tint = Accent) },
+                    onClick = { vm.filter = s; open = false },
+                )
+            }
         }
     }
 }
@@ -419,8 +471,8 @@ private fun highlight(text: String, typed: String) = buildAnnotatedString {
 }
 
 @Composable
-private fun HomeEmpty(vm: MusicViewModel, onSettings: () -> Unit) {
-    LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+private fun HomeEmpty(vm: MusicViewModel, onSettings: () -> Unit, top: Dp) {
+    LazyColumn(contentPadding = PaddingValues(top = top + 6.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // ---- Para ti ----
         item {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -552,13 +604,14 @@ private fun StatusRow(s: Source, ok: Boolean, text: String) {
 }
 
 @Composable
-private fun Results(vm: MusicViewModel) {
+private fun Results(vm: MusicViewModel, top: Dp) {
     val filter = vm.filter
     val groups: List<SongGroup> = if (filter == null) vm.merged
     else vm.results[filter].orEmpty().map { SongGroup(it.ref, listOf(it)) }
-    val errs = vm.errors.filterKeys { filter == null || it == filter }
+    // Los avisos solo aparecen si no salió NADA (si hay canciones, no estorban)
+    val errs = if (groups.isEmpty() && !vm.searching) vm.errors.filterKeys { filter == null || it == filter } else emptyMap()
 
-    LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 16.dp)) {
+    LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = top + 2.dp, bottom = 16.dp)) {
         if (errs.isNotEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(4.dp).glass(RoundedCornerShape(16.dp), 0.7f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 errs.forEach { (s, e) ->
@@ -570,7 +623,9 @@ private fun Results(vm: MusicViewModel) {
             }
         }
         if (!vm.searching && groups.isEmpty() && errs.isEmpty()) item {
-            Text("Sin resultados", color = TextFaint, modifier = Modifier.padding(24.dp))
+            val none = !vm.spotify.isLoggedIn && !vm.youtube.isConfigured && !vm.soundcloud.isConfigured
+            Text(if (none) "Sin resultados. Conecta Spotify, YouTube o SoundCloud en Ajustes para buscar en ellos." else "Sin resultados",
+                color = TextFaint, modifier = Modifier.padding(24.dp))
         }
         items(groups, key = { it.key + it.main.ref }) { g -> SongRow(vm, g) }
     }

@@ -132,6 +132,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     private var spotifyViaRemote = false
     private var spBase = 0L
     private var spStamp = 0L
+    /** true cuando Spotify ya confirmó que suena NUESTRA canción (evita confundir el estado anterior). */
+    private var spConfirmed = false
     private var localPlayer: MediaPlayer? = null
     private var localPoll: Job? = null
 
@@ -163,7 +165,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         history = (listOf(text) + history.filterNot { it.equals(text, true) }).take(12).also { prefs.history = it }
         searchJob?.cancel()
         results.clear(); errors.clear()
-        searching = true; searchedOnce = true
+        searching = true; searchedOnce = true; filter = null
         library.search(text).takeIf { it.isNotEmpty() }?.let { results[Source.LOCAL] = it }
         searchJob = viewModelScope.launch {
             val jobs = Source.entries.filter { it != Source.LOCAL }.map { src ->
@@ -179,7 +181,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
                             "Sin claves de SoundCloud: pega un enlace de SoundCloud en la barra para reproducirlo" else null
                         Source.LOCAL -> null
                     }
-                    if (notReady != null) { errors[src] = notReady; return@async }
+                    if (notReady != null) return@async // sin configurar: no se muestra aviso en los resultados
                     runCatching {
                         when (src) {
                             Source.SPOTIFY -> spotify.search(text)
@@ -518,6 +520,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
      */
     private fun playSpotify(t: Track) = viewModelScope.launch {
         busy = true
+        spConfirmed = false
         val remoteResult = if (prefs.spotifyClientId.isNotBlank()) runCatching { spotifyRemote.play(t.ref) } else null
         if (remoteResult?.isSuccess == true) {
             spotifyViaRemote = true; spotifyRemoteOk = true
@@ -543,10 +546,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         if (t.source != Source.SPOTIFY || !spotifyViaRemote) return
         val uri = st.track?.uri
         if (uri != null && uri != t.ref) {
-            // Spotify pasó a otra canción por su cuenta: la nuestra terminó
-            if (durationMs > 0 && positionMs >= durationMs - 4000) onTrackEnded()
+            if (!spConfirmed) return // aún llega el estado de la canción anterior
+            spConfirmed = false
+            if (durationMs > 0 && positionMs >= durationMs - 4000) onTrackEnded() // terminó sola
+            else next() // tocaste "siguiente" en los controles de Spotify → siguiente de TU cola
             return
         }
+        if (uri == t.ref) spConfirmed = true
         isPlaying = !st.isPaused
         spBase = st.playbackPosition; spStamp = SystemClock.elapsedRealtime()
         positionMs = spBase

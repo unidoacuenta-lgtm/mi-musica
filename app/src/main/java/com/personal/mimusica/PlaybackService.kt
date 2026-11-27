@@ -33,6 +33,7 @@ class PlaybackService : Service() {
 
     companion object {
         private const val CHANNEL = "playback"
+        private const val CHANNEL_QUIET = "background"
         private const val NOTIF_ID = 1
         private const val ACTION_TOGGLE = "toggle"
         private const val ACTION_NEXT = "next"
@@ -69,6 +70,12 @@ class PlaybackService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "Reproducción", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
             )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL_QUIET, "Mi Música en segundo plano", NotificationManager.IMPORTANCE_MIN).apply {
+                    setShowBadge(false)
+                    description = "Mantiene tu cola mientras suena la app de Spotify"
+                }
+            )
         }
         session = MediaSessionCompat(this, "MiMusica").apply {
             setCallback(object : MediaSessionCompat.Callback() {
@@ -103,6 +110,26 @@ class PlaybackService : Service() {
         val m = vm
         val t = m?.current
         val playing = m?.isPlaying == true
+
+        // Con Spotify, la app de Spotify ya muestra sus controles (tarjeta de música / pantalla de bloqueo).
+        // Para no salir duplicados, Mi Música apaga los suyos y deja solo un aviso mínimo y silencioso
+        // (necesario para seguir funcionando en segundo plano y pasar a la siguiente canción de tu cola).
+        if (t?.source == Source.SPOTIFY) {
+            session.isActive = false
+            val openQuiet = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+            return NotificationCompat.Builder(this, CHANNEL_QUIET)
+                .setSmallIcon(R.drawable.ic_note)
+                .setContentTitle("Mi Música")
+                .setContentText("Tu cola sigue activa · Spotify: ${t.title}")
+                .setContentIntent(openQuiet)
+                .setOngoing(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .build()
+        }
+        if (!session.isActive) session.isActive = true
 
         if (t?.artwork != artFor) {
             artFor = t?.artwork; art = null
