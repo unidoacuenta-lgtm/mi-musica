@@ -1,6 +1,8 @@
 package com.personal.mimusica
 
 import android.app.Application
+import android.app.PendingIntent
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
@@ -118,6 +120,28 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     var lyricsLoading by mutableStateOf(false)
         private set
     private var lyricsFor: String? = null
+
+    // ---------- Tu biblioteca de Spotify y YouTube (me gusta y playlists) ----------
+    val ytAuth = YouTubeAuth(app, prefs)
+    var ytLinked by mutableStateOf(prefs.ytLinked)
+        private set
+    /** Ventana de Google que la Activity debe abrir para conectar YouTube. */
+    var ytAuthIntent by mutableStateOf<PendingIntent?>(null)
+        private set
+    val remotePlaylists = mutableStateListOf<RemotePlaylist>()
+    var libraryLoading by mutableStateOf(false)
+        private set
+    var libraryNeedsSpotifyRelogin by mutableStateOf(false)
+        private set
+    var ytNeedsConnect by mutableStateOf(false)
+        private set
+    private var libraryLoadedAt = 0L
+    private val remoteCache = mutableMapOf<String, List<Track>>()
+    var openRemote by mutableStateOf<RemotePlaylist?>(null)
+        private set
+    val remoteTracks = mutableStateListOf<Track>()
+    var remoteTracksLoading by mutableStateOf(false)
+        private set
 
     // ---------- Playlists ----------
     /** Canción para la que se abrió "Añadir a playlist" (null = cerrado). */
@@ -729,6 +753,99 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         message = if (t != null) "Playlist «${p.name}» creada con ${t.title}" else "Playlist «${p.name}» creada"
     }
 
+    // ---------- Me gusta y playlists de Spotify / YouTube ----------
+
+    fun loadLibrary(force: Boolean = false) {
+        if (libraryLoading) return
+        if (!force && remotePlaylists.isNotEmpty() && System.currentTimeMillis() - libraryLoadedAt < 5 * 60_000) return
+        libraryLoading = true
+        viewModelScope.launch {
+            val sp = async {
+                if (!spotify.isConfigured || !spotify.isLoggedIn) return@async emptyList<RemotePlaylist>()
+                runCatching {
+                    listOf(RemotePlaylist(Source.SPOTIFY, "likes", "Tus me gusta", null, spotify.likedCount(), isLikes = true)) +
+                        spotify.myPlaylists()
+                }.onSuccess { libraryNeedsSpotifyRelogin = false }
+                    .onFailure { e ->
+                        val m = e.message.orEmpty()
+                        if (m.contains("403") || m.contains("401") || m.contains("scope", true)) libraryNeedsSpotifyRelogin = true
+                    }.getOrDefault(emptyList())
+            }
+            val yt = async {
+                if (!prefs.ytLinked) return@async emptyList<RemotePlaylist>()
+                val tok = runCatching { ytAuth.silentToken() }.getOrNull()
+                if (tok == null) { ytNeedsConnect = true; return@async emptyList() }
+                ytNeedsConnect = false
+                runCatching {
+                    listOf(RemotePlaylist(Source.YOUTUBE, "likes", "Tus me gusta", null, youtube.likesCount(tok), isLikes = true)) +
+                        youtube.myPlaylists(tok)
+                }.onFailure { message = "YouTube: ${it.message}" }.getOrDefault(emptyList())
+            }
+            val all = sp.await() + yt.await()
+            remotePlaylists.clear(); remotePlaylists.addAll(all)
+            libraryLoadedAt = System.currentTimeMillis()
+            libraryLoading = false
+        }
+    }
+
+    fun openRemotePlaylist(p: RemotePlaylist) {
+        openRemote = p
+        remoteTracks.clear()
+        val key = "${p.source}:${p.id}"
+        remoteCache[key]?.let { remoteTracks.addAll(it); return }
+        remoteTracksLoading = true
+        viewModelScope.launch {
+            runCatching {
+                when (p.source) {
+                    Source.SPOTIFY -> if (p.isLikes) spotify.likedTracks() else spotify.playlistTracks(p.id)
+                    Source.YOUTUBE -> {
+                        val tok = ytAuth.silentToken() ?: throw ApiException("Vuelve a conectar YouTube (Playlists → Conectar)")
+                        if (p.isLikes) youtube.likes(tok) else youtube.playlistItems(tok, p.id)
+                    }
+                    else -> emptyList()
+                }
+            }.onSuccess { list ->
+                remoteCache[key] = list
+                if (openRemote == p) { remoteTracks.clear(); remoteTracks.addAll(list) }
+            }.onFailure { message = it.message }
+            remoteTracksLoading = false
+        }
+    }
+
+    /** Copia una playlist de Spotify/YouTube a tus playlists de Mi Música (para mezclarla). */
+    fun saveRemoteCopy() {
+        val p = openRemote ?: return
+        if (remoteTracks.isEmpty()) return
+        val name = if (p.isLikes) "Me gusta de ${p.source.label}" else p.name
+        playlists.create(name, remoteTracks.toList())
+        message = "Guardada en tus playlists como «$name»"
+    }
+
+    fun connectYouTube() {
+        viewModelScope.launch {
+            runCatching { ytAuth.begin() }
+                .onSuccess { pi ->
+                    if (pi != null) ytAuthIntent = pi
+                    else { ytLinked = true; ytNeedsConnect = false; message = "YouTube conectado ✔"; loadLibrary(force = true) }
+                }
+                .onFailure { message = ytAuth.explain(it) }
+        }
+    }
+
+    fun onYouTubeAuthResult(data: Intent?) {
+        ytAuthIntent = null
+        if (ytAuth.finish(data)) {
+            ytLinked = true; ytNeedsConnect = false
+            message = "YouTube conectado ✔"
+            loadLibrary(force = true)
+        } else message = "No se conectó YouTube"
+    }
+
+    fun disconnectYouTube() {
+        ytAuth.forget(); ytLinked = false
+        remotePlaylists.removeAll { it.source == Source.YOUTUBE }
+    }
+
     fun saveQueueAsPlaylist() {
         if (queue.isEmpty()) return
         val p = playlists.create("Mi cola ${java.text.SimpleDateFormat("d/M HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}", queue.toList())
@@ -754,7 +871,10 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     fun onSpotifyRedirect(uri: Uri) {
         viewModelScope.launch {
             runCatching { spotify.handleRedirect(uri) }
-                .onSuccess { spotifyLoggedIn = true; spotifyNeedsRelogin = false; message = "Spotify conectado ✔"; loadRecs() }
+                .onSuccess {
+                    spotifyLoggedIn = true; spotifyNeedsRelogin = false; libraryNeedsSpotifyRelogin = false
+                    message = "Spotify conectado ✔"; loadRecs(); loadLibrary(force = true)
+                }
                 .onFailure { message = it.message }
         }
     }

@@ -139,7 +139,7 @@ fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), strength: Float = 1
             shape,
         )
 
-private enum class Screen { HOME, PLAYLISTS, PLAYLIST, LIBRARY, SETTINGS, QUEUE, EQ }
+private enum class Screen { HOME, PLAYLISTS, PLAYLIST, REMOTE, LIBRARY, SETTINGS, QUEUE, EQ }
 private val TOP_LEVEL = setOf(Screen.HOME, Screen.PLAYLISTS, Screen.LIBRARY, Screen.SETTINGS)
 
 // ======================= App =======================
@@ -181,8 +181,10 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean
                     Crossfade(screen, label = "screen") { s ->
                         when (s) {
                             Screen.HOME -> HomeScreen(vm, onQueue = { go(Screen.QUEUE) }, onSettings = { go(Screen.SETTINGS) })
-                            Screen.PLAYLISTS -> PlaylistsScreen(vm, onOpen = { id -> openPlaylist = id; go(Screen.PLAYLIST) })
+                            Screen.PLAYLISTS -> PlaylistsScreen(vm, onOpen = { id -> openPlaylist = id; go(Screen.PLAYLIST) },
+                                onOpenRemote = { p -> vm.openRemotePlaylist(p); go(Screen.REMOTE) }, onSettings = { go(Screen.SETTINGS) })
                             Screen.PLAYLIST -> PlaylistDetailScreen(vm, openPlaylist, onBack = { back() })
+                            Screen.REMOTE -> RemotePlaylistScreen(vm, onBack = { back() })
                             Screen.LIBRARY -> LibraryScreen(vm, onBack = { back() })
                             Screen.QUEUE -> QueueScreen(vm, onBack = { back() })
                             Screen.SETTINGS -> SettingsScreen(vm, onBack = { back() }, onEq = { go(Screen.EQ) })
@@ -223,7 +225,7 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean
 /** Barra de navegación inferior (Inicio · Playlists · Descargas · Ajustes). */
 @Composable
 private fun BottomNav(screen: Screen, onSelect: (Screen) -> Unit) {
-    val sel = when (screen) { Screen.PLAYLIST -> Screen.PLAYLISTS; Screen.EQ -> Screen.SETTINGS; Screen.QUEUE -> Screen.HOME; else -> screen }
+    val sel = when (screen) { Screen.PLAYLIST, Screen.REMOTE -> Screen.PLAYLISTS; Screen.EQ -> Screen.SETTINGS; Screen.QUEUE -> Screen.HOME; else -> screen }
     Row(
         Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp).fillMaxWidth().height(62.dp)
             .glass(RoundedCornerShape(22.dp)).background(Color(0x40120F22)),
@@ -571,6 +573,11 @@ private fun RecCard(vm: MusicViewModel, t: Track, sec: RecSection) {
         Box {
             Artwork(t, Modifier.size(140.dp), RoundedCornerShape(16.dp))
             Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) { SourceDot(t.source, Modifier.size(10.dp)) }
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(6.dp).size(32.dp).clip(CircleShape)
+                    .background(Color(0xCC14102B)).clickable { vm.addToPlaylistTrack = t },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Rounded.Add, "Añadir a playlist", tint = TextMain, modifier = Modifier.size(20.dp)) }
             DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Color(0xF21C1930), shape = RoundedCornerShape(16.dp)) {
                 DropdownMenuItem(text = { Text("Reproducir ahora") }, leadingIcon = { Icon(Icons.Rounded.PlayArrow, null) },
                     onClick = { menu = false; vm.playNow(t) })
@@ -659,6 +666,7 @@ private fun SongRow(vm: MusicViewModel, g: SongGroup) {
         if (dl != null) CircularProgressIndicator(progress = { dl }, modifier = Modifier.size(22.dp), color = Source.SOUNDCLOUD.color, strokeWidth = 2.dp, trackColor = Color.White.copy(alpha = 0.15f))
         else if (g.versions.any { it.source == Source.LOCAL || (it.source == Source.SOUNDCLOUD && vm.library.isDownloaded(it.ref)) })
             Icon(Icons.Rounded.DownloadDone, "Disponible sin señal", tint = Source.LOCAL.color, modifier = Modifier.size(20.dp))
+        AddButton { vm.addToPlaylistTrack = t }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Más", tint = TextDim) }
             DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Color(0xF21C1930), shape = RoundedCornerShape(16.dp)) {
@@ -974,52 +982,229 @@ private fun SyncedLyrics(vm: MusicViewModel, lines: List<LyricLine>) {
 
 // ======================= Playlists =======================
 
+/** Botón (+) para añadir una canción a una playlist. */
 @Composable
-private fun PlaylistsScreen(vm: MusicViewModel, onOpen: (String) -> Unit) {
+private fun AddButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick) { Icon(Icons.Rounded.AddCircleOutline, "Añadir a playlist", tint = TextDim) }
+}
+
+@Composable
+private fun PlaylistsScreen(vm: MusicViewModel, onOpen: (String) -> Unit, onOpenRemote: (RemotePlaylist) -> Unit, onSettings: () -> Unit) {
     var creating by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { vm.loadLibrary() }
+    val spLikes = vm.remotePlaylists.firstOrNull { it.source == Source.SPOTIFY && it.isLikes }
+    val ytLikes = vm.remotePlaylists.firstOrNull { it.source == Source.YOUTUBE && it.isLikes }
+    val spLists = vm.remotePlaylists.filter { it.source == Source.SPOTIFY && !it.isLikes }
+    val ytLists = vm.remotePlaylists.filter { it.source == Source.YOUTUBE && !it.isLikes }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Playlists", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                Text("Mezcla Spotify, SoundCloud, YouTube y tus descargas", color = TextFaint, fontSize = 13.sp)
+                Text("Tus me gusta, tus playlists y las tuyas mezcladas", color = TextFaint, fontSize = 13.sp)
             }
+            if (vm.libraryLoading) CircularProgressIndicator(Modifier.size(22.dp), color = Accent, strokeWidth = 2.dp)
+            else IconButton(onClick = { vm.loadLibrary(force = true) }) { Icon(Icons.Rounded.Refresh, "Actualizar", tint = TextDim) }
             GlassIconButton(Icons.Rounded.Add, "Nueva playlist", { creating = true })
         }
         LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // ---- Me gusta ----
+            item {
+                Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LikesCard(
+                        Source.SPOTIFY, spLikes, Modifier.weight(1f),
+                        hint = when {
+                            spLikes != null -> null
+                            vm.libraryNeedsSpotifyRelogin -> "Toca para volver a iniciar sesión"
+                            !vm.spotifyLoggedIn -> "Conéctalo en Ajustes"
+                            vm.libraryLoading -> "Cargando…"
+                            else -> "Toca para cargar"
+                        },
+                        onClick = {
+                            when {
+                                spLikes != null -> onOpenRemote(spLikes)
+                                vm.libraryNeedsSpotifyRelogin -> vm.spotifyRelogin()
+                                !vm.spotifyLoggedIn -> onSettings()
+                                else -> vm.loadLibrary(force = true)
+                            }
+                        },
+                    )
+                    LikesCard(
+                        Source.YOUTUBE, ytLikes, Modifier.weight(1f),
+                        hint = when {
+                            ytLikes != null -> null
+                            !vm.ytLinked || vm.ytNeedsConnect -> "Toca para conectar"
+                            vm.libraryLoading -> "Cargando…"
+                            else -> "Toca para cargar"
+                        },
+                        onClick = {
+                            when {
+                                ytLikes != null -> onOpenRemote(ytLikes)
+                                !vm.ytLinked || vm.ytNeedsConnect -> vm.connectYouTube()
+                                else -> vm.loadLibrary(force = true)
+                            }
+                        },
+                    )
+                }
+            }
+
+            // ---- Mis playlists (Mi Música) ----
+            item { SectionTitle("Mis playlists", "Mezclan Spotify, SoundCloud, YouTube y tus descargas") }
             if (vm.playlists.items.isEmpty()) item {
-                Column(Modifier.padding(4.dp).fillMaxWidth().glass().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Aún no tienes playlists", color = TextMain, fontWeight = FontWeight.SemiBold)
-                    Text("Crea una y añade canciones desde cualquier app: mantén presionada una canción o usa ⋮ → «Añadir a playlist…».",
-                        color = TextFaint, fontSize = 13.sp)
-                    Button(onClick = { creating = true }, shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = TextMain, contentColor = Color(0xFF14102B))) {
-                        Icon(Icons.Rounded.Add, null); Spacer(Modifier.width(6.dp)); Text("Nueva playlist")
+                Row(
+                    Modifier.padding(4.dp).fillMaxWidth().glass(RoundedCornerShape(18.dp)).clickable { creating = true }.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.AddCircleOutline, null, tint = Accent); Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Crea tu primera playlist", color = TextMain, fontWeight = FontWeight.SemiBold)
+                        Text("Luego toca (+) en cualquier canción para añadirla", color = TextFaint, fontSize = 12.sp)
                     }
                 }
             }
-            items(vm.playlists.items, key = { it.id }) { pl ->
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable { onOpen(pl.id) }.padding(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Collage(pl.tracks, 64.dp)
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(pl.name, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            pl.tracks.map { it.source }.distinct().sortedBy { it.ordinal }.forEach { SourceDot(it); Spacer(Modifier.width(4.dp)) }
-                            Spacer(Modifier.width(2.dp))
-                            Text("${pl.tracks.size} canciones", color = TextDim, fontSize = 13.sp)
+            items(vm.playlists.items, key = { "mine-" + it.id }) { pl ->
+                PlaylistRow(Collage = { Collage(pl.tracks, 58.dp) }, title = pl.name,
+                    subtitle = "${pl.tracks.size} canciones", sources = pl.tracks.map { it.source }.distinct(),
+                    onClick = { onOpen(pl.id) }, onPlay = if (pl.tracks.isNotEmpty()) ({ vm.playAll(pl.tracks) }) else null)
+            }
+
+            // ---- De Spotify / De YouTube ----
+            if (spLists.isNotEmpty()) item { SectionTitle("De Spotify", null) }
+            items(spLists, key = { "sp-" + it.id }) { rp -> RemoteRow(rp) { onOpenRemote(rp) } }
+            if (ytLists.isNotEmpty()) item { SectionTitle("De YouTube", null) }
+            items(ytLists, key = { "yt-" + it.id }) { rp -> RemoteRow(rp) { onOpenRemote(rp) } }
+        }
+    }
+    if (creating) NameDialog("Nueva playlist", "", onDone = { vm.createPlaylistWith(it, null); creating = false }, onDismiss = { creating = false })
+}
+
+@Composable
+private fun SectionTitle(title: String, subtitle: String?) {
+    Column(Modifier.padding(start = 8.dp, top = 14.dp, bottom = 4.dp)) {
+        Text(title, color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        subtitle?.let { Text(it, color = TextFaint, fontSize = 12.sp) }
+    }
+}
+
+@Composable
+private fun LikesCard(src: Source, p: RemotePlaylist?, modifier: Modifier, hint: String?, onClick: () -> Unit) {
+    Column(
+        modifier.height(120.dp).clip(RoundedCornerShape(20.dp))
+            .background(Brush.linearGradient(listOf(src.color.copy(alpha = 0.55f), Color(0xFF1B1830))))
+            .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick).padding(14.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Icon(Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(26.dp))
+        Column {
+            Text("Me gusta", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(if (p != null) "${src.label} · ${p.count} canciones" else "${src.label} · ${hint.orEmpty()}",
+                color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun PlaylistRow(Collage: @Composable () -> Unit, title: String, subtitle: String, sources: List<Source>, onClick: () -> Unit, onPlay: (() -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Collage()
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                sources.sortedBy { it.ordinal }.forEach { SourceDot(it); Spacer(Modifier.width(4.dp)) }
+                Spacer(Modifier.width(2.dp))
+                Text(subtitle, color = TextDim, fontSize = 13.sp)
+            }
+        }
+        if (onPlay != null) IconButton(onClick = onPlay) {
+            Icon(Icons.Rounded.PlayCircle, "Reproducir", tint = TextMain, modifier = Modifier.size(34.dp))
+        }
+    }
+}
+
+@Composable
+private fun RemoteRow(p: RemotePlaylist, onClick: () -> Unit) {
+    PlaylistRow(
+        Collage = {
+            Box(Modifier.size(58.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(p.source.color.copy(alpha = 0.5f), Color(0xFF1B1830)))),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.LibraryMusic, null, tint = Color.White.copy(alpha = 0.7f))
+                if (p.image != null) AsyncImage(p.image, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+        },
+        title = p.name, subtitle = "${p.count} canciones", sources = listOf(p.source), onClick = onClick, onPlay = null,
+    )
+}
+
+/** Una playlist o "Me gusta" de Spotify / YouTube. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RemotePlaylistScreen(vm: MusicViewModel, onBack: () -> Unit) {
+    val p = vm.openRemote
+    if (p == null) { Column { TopBar("Playlist", onBack) {} }; return }
+    val tracks = vm.remoteTracks
+    Column(Modifier.fillMaxSize()) {
+        TopBar(if (p.isLikes) "Me gusta de ${p.source.label}" else p.name, onBack) {}
+        LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp)) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(4.dp).glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (p.isLikes) Box(Modifier.size(84.dp).clip(RoundedCornerShape(16.dp))
+                            .background(Brush.linearGradient(listOf(p.source.color, Color(0xFF1B1830)))), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(36.dp))
+                        } else Collage(tracks.take(4), 84.dp)
+                        Spacer(Modifier.width(14.dp))
+                        Column {
+                            Text(if (p.isLikes) "Me gusta" else p.name, color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("${if (tracks.isNotEmpty()) tracks.size else p.count} canciones", color = TextDim, fontSize = 13.sp)
+                            Spacer(Modifier.height(4.dp)); SourceBadge(p.source)
                         }
                     }
-                    IconButton(onClick = { vm.playAll(pl.tracks) }, enabled = pl.tracks.isNotEmpty()) {
-                        Icon(Icons.Rounded.PlayCircle, "Reproducir", tint = if (pl.tracks.isNotEmpty()) TextMain else TextFaint, modifier = Modifier.size(34.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { vm.playAll(tracks.toList(), shuffled = false) }, enabled = tracks.isNotEmpty(), shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = TextMain, contentColor = Color(0xFF14102B))) {
+                            Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(4.dp)); Text("Reproducir")
+                        }
+                        Button(onClick = { vm.playAll(tracks.toList(), shuffled = true) }, enabled = tracks.isNotEmpty(), shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.12f), contentColor = TextMain)) {
+                            Icon(Icons.Rounded.Shuffle, null)
+                        }
+                        Button(onClick = vm::saveRemoteCopy, enabled = tracks.isNotEmpty(), shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.12f), contentColor = TextMain)) {
+                            Icon(Icons.Rounded.AddCircleOutline, null); Spacer(Modifier.width(4.dp)); Text("Guardar")
+                        }
                     }
+                    Text("«Guardar» la copia a tus playlists para mezclarla con canciones de otras apps.", color = TextFaint, fontSize = 12.sp)
+                }
+            }
+            if (vm.remoteTracksLoading) item {
+                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(28.dp), color = Accent, strokeWidth = 2.dp)
+                }
+            }
+            itemsIndexed(tracks, key = { i, t -> "$i-${t.ref}" }) { i, t ->
+                val now = vm.current?.ref == t.ref
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .then(if (now) Modifier.background(Color.White.copy(alpha = 0.08f)) else Modifier)
+                        .combinedClickable(onClick = { vm.playAll(tracks.toList(), i) }, onLongClick = { vm.addToPlaylistTrack = t })
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Artwork(t, Modifier.size(50.dp), RoundedCornerShape(10.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(t.title, color = if (now) Accent else TextMain, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(t.artist, color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    AddButton { vm.addToPlaylistTrack = t }
                 }
             }
         }
     }
-    if (creating) NameDialog("Nueva playlist", "", onDone = { vm.createPlaylistWith(it, null); creating = false }, onDismiss = { creating = false })
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1243,7 +1428,7 @@ private fun LibraryScreen(vm: MusicViewModel, onBack: () -> Unit) {
                         Text(t.title, color = if (now) Accent else TextMain, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(listOfNotNull(t.artist.ifBlank { null }, fmt(t.durationMs)).joinToString(" · "), color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = { vm.addToPlaylistTrack = t }) { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "Añadir a playlist", tint = TextFaint) }
+                    AddButton { vm.addToPlaylistTrack = t }
                     IconButton(onClick = { confirm = true }) { Icon(Icons.Rounded.DeleteOutline, "Borrar", tint = TextFaint) }
                 }
                 if (confirm) AlertDialog(
@@ -1441,6 +1626,7 @@ private fun QueueScreen(vm: MusicViewModel, onBack: () -> Unit) {
                         }
                     }
                     if (now && vm.isPlaying) Icon(Icons.Rounded.GraphicEq, null, tint = Accent)
+                    AddButton { vm.addToPlaylistTrack = t }
                     IconButton(onClick = { vm.removeFromQueue(i) }) { Icon(Icons.Rounded.Close, "Quitar", tint = TextFaint) }
                 }
             }
@@ -1524,6 +1710,32 @@ private fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit, onEq: () -> U
                     )
                     LinkButton(ctx, "Abrir Credenciales", "https://console.cloud.google.com/apis/credentials", Source.YOUTUBE.color)
                     KeyField(ctx, "Clave de API", p.youtubeKey, secret = true) { p.youtubeKey = it; vm.settingsVersion++ }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text("Tus «Me gusta» y playlists de YouTube (opcional)", color = TextMain, fontWeight = FontWeight.SemiBold)
+                    Steps("Se hace una sola vez, en el mismo proyecto de Google Cloud:",
+                        "4. Configura la pantalla de inicio de sesión: nombre «Mi Música», tu correo; en Público elige «Externo».")
+                    LinkButton(ctx, "Configurar inicio de sesión de Google", "https://console.cloud.google.com/auth/overview", Source.YOUTUBE.color)
+                    Steps("5. En «Público» → «Usuarios de prueba» → agrega tu correo de Gmail (el de tu YouTube).")
+                    LinkButton(ctx, "Abrir Público / usuarios de prueba", "https://console.cloud.google.com/auth/audience", Source.YOUTUBE.color)
+                    Steps("6. Crea un «ID de cliente» de tipo «Android» con estos datos:")
+                    LinkButton(ctx, "Crear ID de cliente de Android", "https://console.cloud.google.com/auth/clients/create", Source.YOUTUBE.color)
+                    Text("Nombre del paquete", color = TextFaint, fontSize = 12.sp)
+                    CopyLine(ctx, ctx.packageName)
+                    Text("Huella SHA-1", color = TextFaint, fontSize = 12.sp)
+                    CopyLine(ctx, remember { SpotifyRemote.signingSha1(ctx) })
+                    Steps("7. Toca Conectar y elige tu cuenta. Si Google dice «no verificada», toca «Continuar» (la app es tuya).")
+                    if (vm.ytLinked && !vm.ytNeedsConnect) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("✔ Cuenta de YouTube conectada", color = Color(0xFF7CF0A8), modifier = Modifier.weight(1f))
+                            TextButton(onClick = vm::disconnectYouTube) { Text("Desconectar", color = TextDim) }
+                        }
+                    } else {
+                        Button(onClick = vm::connectYouTube, shape = CircleShape, modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Source.YOUTUBE.color, contentColor = Color.White)) {
+                            Text("Conectar mi cuenta de YouTube", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
             item {

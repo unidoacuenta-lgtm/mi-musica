@@ -25,7 +25,8 @@ class SpotifyService(private val context: Context, private val prefs: Prefs) {
         const val REDIRECT_URI = "mimusica://spotify-callback"
         private const val SCOPES =
             "user-read-playback-state user-modify-playback-state user-read-currently-playing " +
-                "user-top-read user-read-recently-played"
+                "user-top-read user-read-recently-played " +
+                "user-library-read playlist-read-private playlist-read-collaborative"
         private const val API = "https://api.spotify.com/v1"
         const val SPOTIFY_PACKAGE = "com.spotify.music"
     }
@@ -141,6 +142,43 @@ class SpotifyService(private val context: Context, private val prefs: Prefs) {
         j.optString("name"),
         j.optJSONArray("genres")?.let { g -> (0 until g.length()).map { g.optString(it) } }.orEmpty(),
     )
+
+    /** Recorre todas las páginas de una lista de Spotify (hasta [max] elementos). */
+    private suspend fun pagedItems(path: String, max: Int): Pair<List<JSONObject>, Int> {
+        val first = getLimited(path, 50)
+        val total = first.optInt("total", 0)
+        val out = first.optJSONArray("items")?.mapObjects { it }.orEmpty().toMutableList()
+        var next = first.optString("next").takeIf { it.startsWith("http") }
+        while (next != null && out.size < max) {
+            val j = Http.json(Request.Builder().url(next).header("Authorization", "Bearer ${token()}").build())
+            out += j.optJSONArray("items")?.mapObjects { it }.orEmpty()
+            next = j.optString("next").takeIf { it.startsWith("http") }
+        }
+        return out.take(max) to total
+    }
+
+    private fun playable(t: Track?) = t?.takeIf { it.ref.startsWith("spotify:track:") }
+
+    /** Tus canciones con "Me gusta" en Spotify. */
+    suspend fun likedTracks(max: Int = 600): List<Track> =
+        pagedItems("/me/tracks", max).first.mapNotNull { playable(it.optJSONObject("track")?.let(::toTrack)) }
+
+    suspend fun likedCount(): Int = getLimited("/me/tracks", 1).optInt("total", 0)
+
+    /** Tus playlists de Spotify (propias y seguidas). */
+    suspend fun myPlaylists(): List<RemotePlaylist> = pagedItems("/me/playlists", 200).first.mapNotNull { p ->
+        val id = p.optString("id").ifBlank { return@mapNotNull null }
+        val count = p.optJSONObject("tracks")?.optInt("total") ?: p.optJSONObject("items")?.optInt("total") ?: 0
+        RemotePlaylist(Source.SPOTIFY, id, p.optString("name"),
+            p.optJSONArray("images")?.optJSONObject(0)?.optString("url"), count)
+    }
+
+    /** Canciones de una playlist de Spotify. */
+    suspend fun playlistTracks(id: String, max: Int = 600): List<Track> {
+        val items = try { pagedItems("/playlists/$id/items", max).first }
+        catch (e: ApiException) { pagedItems("/playlists/$id/tracks", max).first }
+        return items.mapNotNull { playable((it.optJSONObject("item") ?: it.optJSONObject("track"))?.let(::toTrack)) }
+    }
 
     /** Tus artistas más escuchados en Spotify (requiere el permiso user-top-read). */
     suspend fun topArtists(): List<ArtistInfo> =

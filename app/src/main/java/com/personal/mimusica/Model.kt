@@ -37,6 +37,12 @@ data class Track(
 
 class ApiException(message: String) : IOException(message)
 
+/** Playlist (o "Me gusta") que vive en Spotify o YouTube. */
+data class RemotePlaylist(
+    val source: Source, val id: String, val name: String, val image: String?, val count: Int,
+    val isLikes: Boolean = false,
+)
+
 object Http {
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -154,6 +160,11 @@ class Prefs(context: Context) {
     var showLyrics: Boolean
         get() = p.getBoolean("lyrics", false)
         set(v) = p.edit().putBoolean("lyrics", v).apply()
+
+    /** Ya se conectó la cuenta de YouTube (me gusta y playlists). */
+    var ytLinked: Boolean
+        get() = p.getBoolean("yt_linked", false)
+        set(v) = p.edit().putBoolean("yt_linked", v).apply()
 
     var history: List<String>
         get() = p.getString("history", "")!!.split('\n').filter { it.isNotBlank() }

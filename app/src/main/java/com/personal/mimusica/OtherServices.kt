@@ -66,6 +66,73 @@ class YouTubeService(private val prefs: Prefs) {
         }
     }
 
+    // ---------- Tu cuenta (requiere haber conectado YouTube) ----------
+
+    private suspend fun authed(url: okhttp3.HttpUrl, token: String) =
+        Http.json(Request.Builder().url(url).header("Authorization", "Bearer $token").build())
+
+    private fun base(path: String) = "https://www.googleapis.com/youtube/v3/$path".toHttpUrl().newBuilder()
+
+    /** Videos con "Me gusta" (incluye lo que te gusta en YouTube Music). */
+    suspend fun likes(token: String, max: Int = 300): List<Track> {
+        val out = mutableListOf<Track>()
+        var page: String? = null
+        do {
+            val j = authed(base("videos").addQueryParameter("myRating", "like").addQueryParameter("part", "snippet,contentDetails")
+                .addQueryParameter("maxResults", "50").apply { page?.let { addQueryParameter("pageToken", it) } }.build(), token)
+            out += j.optJSONArray("items")?.mapObjects { v ->
+                val s = v.optJSONObject("snippet") ?: return@mapObjects null
+                Track(Source.YOUTUBE, v.optString("id"), unescape(s.optString("title")),
+                    unescape(s.optString("channelTitle")).removeSuffix(" - Topic"),
+                    s.optJSONObject("thumbnails")?.optJSONObject("medium")?.optString("url"),
+                    isoDuration(v.optJSONObject("contentDetails")?.optString("duration")))
+            }.orEmpty()
+            page = j.optString("nextPageToken").ifBlank { null }
+        } while (page != null && out.size < max)
+        return out.take(max)
+    }
+
+    suspend fun likesCount(token: String): Int =
+        authed(base("videos").addQueryParameter("myRating", "like").addQueryParameter("part", "id")
+            .addQueryParameter("maxResults", "1").build(), token).optJSONObject("pageInfo")?.optInt("totalResults") ?: 0
+
+    suspend fun myPlaylists(token: String): List<RemotePlaylist> =
+        authed(base("playlists").addQueryParameter("mine", "true").addQueryParameter("part", "snippet,contentDetails")
+            .addQueryParameter("maxResults", "50").build(), token).optJSONArray("items")?.mapObjects { p ->
+            val s = p.optJSONObject("snippet") ?: return@mapObjects null
+            RemotePlaylist(Source.YOUTUBE, p.optString("id"), unescape(s.optString("title")),
+                s.optJSONObject("thumbnails")?.optJSONObject("medium")?.optString("url"),
+                p.optJSONObject("contentDetails")?.optInt("itemCount") ?: 0)
+        }.orEmpty()
+
+    suspend fun playlistItems(token: String, id: String, max: Int = 400): List<Track> {
+        val out = mutableListOf<Track>()
+        var page: String? = null
+        do {
+            val j = authed(base("playlistItems").addQueryParameter("playlistId", id).addQueryParameter("part", "snippet")
+                .addQueryParameter("maxResults", "50").apply { page?.let { addQueryParameter("pageToken", it) } }.build(), token)
+            out += j.optJSONArray("items")?.mapObjects { it2 ->
+                val s = it2.optJSONObject("snippet") ?: return@mapObjects null
+                val vid = s.optJSONObject("resourceId")?.optString("videoId").orEmpty().ifBlank { return@mapObjects null }
+                val title = unescape(s.optString("title"))
+                if (title == "Deleted video" || title == "Private video") return@mapObjects null
+                Track(Source.YOUTUBE, vid, title,
+                    unescape(s.optString("videoOwnerChannelTitle")).removeSuffix(" - Topic"),
+                    s.optJSONObject("thumbnails")?.optJSONObject("medium")?.optString("url"))
+            }.orEmpty()
+            page = j.optString("nextPageToken").ifBlank { null }
+        } while (page != null && out.size < max)
+        return out.take(max)
+    }
+
+    /** "PT3M20S" → 200000 ms */
+    private fun isoDuration(d: String?): Long {
+        if (d.isNullOrBlank()) return 0
+        val m = Regex("""PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?""").find(d) ?: return 0
+        val (h, mi, se) = m.destructured
+        return ((h.toLongOrNull() ?: 0) * 3600 + (mi.toLongOrNull() ?: 0) * 60 + (se.toLongOrNull() ?: 0)) * 1000
+    }
+
     /** Info de un video pegado como enlace (no necesita clave). */
     suspend fun fromId(id: String): Track {
         val url = "https://www.youtube.com/oembed".toHttpUrl().newBuilder()

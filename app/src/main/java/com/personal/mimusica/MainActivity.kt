@@ -21,6 +21,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var ytPlayer: YouTubeWebPlayer
     private lateinit var scPlayer: SoundCloudPlayer
 
+    // Ventana de Google para conectar YouTube (me gusta y playlists)
+    private val ytAuthLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()
+    ) { res -> vm.onYouTubeAuthResult(res.data) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -54,6 +59,13 @@ class MainActivity : ComponentActivity() {
         root.addView(yt, 0, FrameLayout.LayoutParams(dp(200), dp(113)))
         lifecycleScope.launch {
             snapshotFlow { vm.videoSlot.bounds }.collect { placeVideo(it) }
+        }
+        lifecycleScope.launch {
+            snapshotFlow { vm.ytAuthIntent }.collect { pi ->
+                if (pi != null) runCatching {
+                    ytAuthLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+                }.onFailure { vm.onYouTubeAuthResult(null) }
+            }
         }
     }
 

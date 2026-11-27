@@ -61,6 +61,8 @@ dependencies {
     // SDK oficial de Spotify para controlar su app (App Remote 0.8.0, de github.com/spotify/android-sdk)
     implementation(files("libs/spotify-app-remote-release-0.8.0.aar"))
     implementation("com.google.code.gson:gson:2.11.0")
+    // Inicio de sesión con Google (solo lectura de YouTube) para "Me gusta" y playlists
+    implementation("com.google.android.gms:play-services-auth:21.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
