@@ -36,6 +36,22 @@ class PlaylistStore(context: Context) {
 
     fun get(id: String?) = items.firstOrNull { it.id == id }
 
+    companion object { const val LIKES = "likes" }
+
+    /** "Mis me gusta": se crea sola la primera vez y siempre va primero. */
+    fun likes(): Playlist = get(LIKES) ?: Playlist(LIKES, "Mis me gusta", emptyList()).also { items.add(0, it); save() }
+
+    fun has(id: String, t: Track) = get(id)?.tracks?.any { it.source == t.source && it.ref == t.ref } == true
+
+    /** Añade o quita la canción; devuelve true si quedó dentro. */
+    fun toggle(id: String, t: Track): Boolean {
+        if (id == LIKES) likes()
+        val p = get(id) ?: return false
+        val inside = p.tracks.any { it.source == t.source && it.ref == t.ref }
+        update(id) { pl -> pl.copy(tracks = if (inside) pl.tracks.filterNot { it.source == t.source && it.ref == t.ref } else pl.tracks + t) }
+        return !inside
+    }
+
     private fun update(id: String, f: (Playlist) -> Playlist) {
         val i = items.indexOfFirst { it.id == id }
         if (i >= 0) { items[i] = f(items[i]); save() }
@@ -43,12 +59,12 @@ class PlaylistStore(context: Context) {
 
     fun create(name: String, tracks: List<Track> = emptyList()): Playlist {
         val p = Playlist(System.currentTimeMillis().toString(36), name.trim().ifBlank { "Mi playlist" }, tracks)
-        items.add(0, p); save()
+        items.add(if (items.firstOrNull()?.id == LIKES) 1 else 0, p); save()
         return p
     }
 
     fun rename(id: String, name: String) = update(id) { it.copy(name = name.trim().ifBlank { it.name }) }
-    fun delete(id: String) { items.removeAll { it.id == id }; save() }
+    fun delete(id: String) { if (id == LIKES) return; items.removeAll { it.id == id }; save() }
 
     /** Devuelve false si la canción ya estaba en la playlist. */
     fun add(id: String, t: Track): Boolean {

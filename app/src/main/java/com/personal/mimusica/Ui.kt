@@ -87,6 +87,7 @@ import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.draw.drawWithContent
@@ -169,9 +170,16 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean
         LaunchedEffect(vm.message) {
             vm.message?.let { snackbar.showSnackbar(it); vm.message = null }
         }
-        BackHandler(enabled = expanded || stack.size > 1) {
-            if (expanded) expanded = false else back()
+        BackHandler(enabled = expanded || stack.size > 1 || vm.addToPlaylistTrack != null) {
+            when {
+                vm.addToPlaylistTrack != null -> vm.addToPlaylistTrack = null
+                expanded -> expanded = false
+                else -> back()
+            }
         }
+        // Con el panel de "Añadir a playlist" abierto, lo de atrás se difumina
+        val behindBlur by animateDpAsState(if (vm.addToPlaylistTrack != null) 16.dp else 0.dp, tween(300), label = "blur")
+        val blurMod = if (behindBlur > 0.dp) Modifier.blur(behindBlur) else Modifier
         LaunchedEffect(current) { if (current == null) expanded = false }
 
         Box(Modifier.fillMaxSize()) {
@@ -181,7 +189,7 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean
             AndroidView(factory = { scWebView.also { (it.parent as? ViewGroup)?.removeView(it) } },
                 modifier = Modifier.size(1.dp).alpha(0f))
 
-            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            Column(Modifier.fillMaxSize().then(blurMod).systemBarsPadding()) {
                 Box(Modifier.weight(1f)) {
                     Crossfade(screen, label = "screen") { s ->
                         when (s) {
@@ -211,12 +219,11 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean
                 var later by remember(u.versionCode) { mutableStateOf(false) }
                 if (!later) UpdateDialog(vm, u, onLater = { later = true })
             }
-            vm.addToPlaylistTrack?.let { AddToPlaylistDialog(vm, it) }
-
             AnimatedVisibility(
                 visible = expanded && current != null,
                 enter = slideInVertically { it } + fadeIn(),
                 exit = slideOutVertically { it } + fadeOut(),
+                modifier = blurMod,
             ) {
                 current?.let {
                     NowPlayingScreen(vm, it, videoSlot, onClose = { expanded = false },
@@ -224,6 +231,9 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean
                         onEq = { expanded = false; go(Screen.EQ) })
                 }
             }
+
+            // Panel "Añadir a playlist" (encima de todo)
+            AddSheet(vm)
         }
     }
 }
@@ -594,7 +604,7 @@ private fun RecCard(vm: MusicViewModel, t: Track, sec: RecSection) {
             Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) { SourceDot(t.source, Modifier.size(10.dp)) }
             Box(
                 Modifier.align(Alignment.BottomEnd).padding(6.dp).size(32.dp).clip(CircleShape)
-                    .background(Color(0xCC14102B)).clickable { vm.addToPlaylistTrack = t },
+                    .background(Color(0xCC14102B)).clickable { vm.openAddSheet(t) },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Rounded.Add, "Añadir a playlist", tint = TextMain, modifier = Modifier.size(20.dp)) }
             DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Color(0xF21C1930), shape = RoundedCornerShape(16.dp)) {
@@ -603,7 +613,7 @@ private fun RecCard(vm: MusicViewModel, t: Track, sec: RecSection) {
                 DropdownMenuItem(text = { Text("Añadir a la cola") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
                     onClick = { menu = false; vm.addToQueue(t) })
                 DropdownMenuItem(text = { Text("Añadir a playlist…") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
-                    onClick = { menu = false; vm.addToPlaylistTrack = t })
+                    onClick = { menu = false; vm.openAddSheet(t) })
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -685,14 +695,14 @@ private fun SongRow(vm: MusicViewModel, g: SongGroup) {
         if (dl != null) CircularProgressIndicator(progress = { dl }, modifier = Modifier.size(22.dp), color = Source.SOUNDCLOUD.color, strokeWidth = 2.dp, trackColor = Color.White.copy(alpha = 0.15f))
         else if (g.versions.any { it.source == Source.LOCAL || (it.source == Source.SOUNDCLOUD && vm.library.isDownloaded(it.ref)) })
             Icon(Icons.Rounded.DownloadDone, "Disponible sin señal", tint = Source.LOCAL.color, modifier = Modifier.size(20.dp))
-        AddButton { vm.addToPlaylistTrack = t }
+        AddButton { vm.openAddSheet(t) }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Más", tint = TextDim) }
             DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Color(0xF21C1930), shape = RoundedCornerShape(16.dp)) {
                 DropdownMenuItem(text = { Text("Añadir a la cola") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
                     onClick = { menu = false; vm.addToQueue(t) })
                 DropdownMenuItem(text = { Text("Añadir a playlist…") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
-                    onClick = { menu = false; vm.addToPlaylistTrack = t })
+                    onClick = { menu = false; vm.openAddSheet(t) })
                 g.versions.sortedBy { it.source.ordinal }.forEach { v ->
                     DropdownMenuItem(text = { Text(if (v.source == Source.LOCAL) "Reproducir sin señal" else "Reproducir en ${v.source.label}") },
                         leadingIcon = { SourceDot(v.source) }, onClick = { menu = false; vm.playNow(v) })
@@ -854,7 +864,7 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
                 Pill(Icons.Rounded.Lyrics, "Letra", vm.showLyrics, vm::toggleLyrics)
-                Pill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", false) { vm.addToPlaylistTrack = t }
+                Pill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", false) { vm.openAddSheet(t) }
                 Pill(Icons.Rounded.AllInclusive, "Autoplay", vm.autoplay, vm::toggleAutoplay)
             }
             Spacer(Modifier.weight(0.25f))
@@ -1081,7 +1091,7 @@ private fun PlaylistsScreen(vm: MusicViewModel, onOpen: (String) -> Unit, onOpen
                 }
             }
             items(vm.playlists.items, key = { "mine-" + it.id }) { pl ->
-                PlaylistRow(Collage = { Collage(pl.tracks, 58.dp) }, title = pl.name,
+                PlaylistRow(Collage = { if (pl.id == PlaylistStore.LIKES) LikesCover(58.dp) else Collage(pl.tracks, 58.dp) }, title = pl.name,
                     subtitle = "${pl.tracks.size} canciones", sources = pl.tracks.map { it.source }.distinct(),
                     onClick = { onOpen(pl.id) }, onPlay = if (pl.tracks.isNotEmpty()) ({ vm.playAll(pl.tracks) }) else null)
             }
@@ -1209,7 +1219,7 @@ private fun RemotePlaylistScreen(vm: MusicViewModel, onBack: () -> Unit) {
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                         .then(if (now) Modifier.background(Color.White.copy(alpha = 0.08f)) else Modifier)
-                        .combinedClickable(onClick = { vm.playAll(tracks.toList(), i) }, onLongClick = { vm.addToPlaylistTrack = t })
+                        .combinedClickable(onClick = { vm.playAll(tracks.toList(), i) }, onLongClick = { vm.openAddSheet(t) })
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1219,7 +1229,7 @@ private fun RemotePlaylistScreen(vm: MusicViewModel, onBack: () -> Unit) {
                         Text(t.title, color = if (now) Accent else TextMain, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(t.artist, color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    AddButton { vm.addToPlaylistTrack = t }
+                    AddButton { vm.openAddSheet(t) }
                 }
             }
         }
@@ -1242,11 +1252,11 @@ private fun PlaylistDetailScreen(vm: MusicViewModel, id: String?, onBack: () -> 
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Opciones", tint = TextMain) }
                 DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Color(0xF21C1930), shape = RoundedCornerShape(16.dp)) {
-                    DropdownMenuItem(text = { Text("Cambiar nombre") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                    if (pl.id != PlaylistStore.LIKES) DropdownMenuItem(text = { Text("Cambiar nombre") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                         onClick = { menu = false; renaming = true })
                     DropdownMenuItem(text = { Text("Añadir todo a la cola") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
                         onClick = { menu = false; pl.tracks.forEach { vm.addToQueue(it) } })
-                    DropdownMenuItem(text = { Text("Borrar playlist") }, leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                    if (pl.id != PlaylistStore.LIKES) DropdownMenuItem(text = { Text("Borrar playlist") }, leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
                         onClick = { menu = false; deleting = true })
                 }
             }
@@ -1359,45 +1369,113 @@ private fun NameDialog(title: String, initial: String, onDone: (String) -> Unit,
     )
 }
 
+/** Portada de "Mis me gusta". */
 @Composable
-private fun AddToPlaylistDialog(vm: MusicViewModel, t: Track) {
+private fun LikesCover(size: Dp) {
+    Box(Modifier.size(size).clip(RoundedCornerShape(size / 4.5f)).background(Brush.linearGradient(listOf(Color(0xFFFF6FB5), Color(0xFF7C4DFF)))),
+        contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(size / 2.2f)) }
+}
+
+/**
+ * Panel inferior "Guardar en playlist": sube desde abajo con vidrio, el fondo se difumina.
+ * Arriba: Cerrar y Crear playlist. La canción ya quedó en "Mis me gusta"; toca otras para añadir/quitar.
+ */
+@Composable
+private fun AddSheet(vm: MusicViewModel) {
+    var shown by remember { mutableStateOf<Track?>(null) }
+    val open = vm.addToPlaylistTrack
+    if (open != null) shown = open
+    var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    LaunchedEffect(open) { if (open == null) { creating = false; newName = "" } }
     val close = { vm.addToPlaylistTrack = null }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text("Añadir a playlist") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+    Box(Modifier.fillMaxSize()) {
+        // Fondo oscurecido (toca para cerrar)
+        AnimatedVisibility(open != null, enter = fadeIn(tween(250)), exit = fadeOut(tween(220))) {
+            Box(Modifier.fillMaxSize().background(Color(0x8C05040C)).pointerInput(Unit) { detectTapGestures { close() } })
+        }
+        AnimatedVisibility(
+            open != null, modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(tween(380, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(260)) { it } + fadeOut(tween(220)),
+        ) {
+            val t = shown ?: return@AnimatedVisibility
+            val shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 620.dp)
+                    .shadow(30.dp, shape)
+                    .clip(shape)
+                    .background(Brush.verticalGradient(listOf(Color(0xE0302A50), Color(0xF2161326))))
+                    .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.04f))), shape)
+                    .pointerInput(Unit) { detectTapGestures { } } // no cerrar al tocar dentro
+                    .navigationBarsPadding().imePadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
+            ) {
+                Box(Modifier.align(Alignment.CenterHorizontally).size(44.dp, 5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.3f)))
+                Spacer(Modifier.height(10.dp))
+                // Cerrar · título · Crear playlist
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Artwork(t, Modifier.size(40.dp), RoundedCornerShape(8.dp)); Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                        Text(t.artist, color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = close, colors = ButtonDefaults.textButtonColors(containerColor = Color.White.copy(alpha = 0.10f), contentColor = TextMain)) {
+                        Icon(Icons.Rounded.Close, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Cerrar")
+                    }
+                    Text("Guardar en playlist", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.weight(1f))
+                    TextButton(onClick = { creating = !creating }, colors = ButtonDefaults.textButtonColors(containerColor = Accent, contentColor = Color(0xFF14102B))) {
+                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Crear playlist", fontWeight = FontWeight.SemiBold)
                     }
                 }
-                LazyColumn(Modifier.heightIn(max = 260.dp)) {
-                    items(vm.playlists.items, key = { it.id }) { pl ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { vm.addToPlaylist(pl.id, t); close() }.padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Collage(pl.tracks, 40.dp); Spacer(Modifier.width(10.dp))
-                            Text(pl.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${pl.tracks.size}", color = TextFaint, fontSize = 12.sp)
+                // La canción
+                Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Artwork(t, Modifier.size(52.dp), RoundedCornerShape(10.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(t.title, color = TextMain, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(t.artist, color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (vm.playlists.has(PlaylistStore.LIKES, t)) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Favorite, null, tint = Color(0xFFFF6FB5), modifier = Modifier.size(14.dp)); Spacer(Modifier.width(4.dp))
+                            Text("Guardada en Mis me gusta", color = Color(0xFFFF6FB5), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
-                OutlinedTextField(newName, { newName = it }, singleLine = true, label = { Text("Nueva playlist") },
-                    shape = RoundedCornerShape(14.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent),
-                    modifier = Modifier.fillMaxWidth())
+                // Nueva playlist
+                AnimatedVisibility(creating) {
+                    Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(newName, { newName = it }, singleLine = true, placeholder = { Text("Nombre de la nueva playlist", color = TextFaint) },
+                            shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Color.White.copy(alpha = 0.2f)),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { if (newName.isNotBlank()) { vm.createPlaylistWith(newName, t); newName = ""; creating = false } }))
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { vm.createPlaylistWith(newName, t); newName = ""; creating = false }, enabled = newName.isNotBlank(), shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF14102B))) { Text("Crear") }
+                    }
+                }
+                // Playlists (toca para añadir / quitar)
+                LazyColumn(Modifier.fillMaxWidth()) {
+                    items(vm.playlists.items, key = { it.id }) { pl ->
+                        val inside = pl.tracks.any { it.source == t.source && it.ref == t.ref }
+                        val chk by animateColorAsState(if (inside) Accent else Color.Transparent, label = "chk")
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { vm.togglePlaylist(pl.id, t) }.padding(horizontal = 6.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (pl.id == PlaylistStore.LIKES) LikesCover(46.dp) else Collage(pl.tracks, 46.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(pl.name, color = TextMain, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${pl.tracks.size} canciones", color = TextDim, fontSize = 12.sp)
+                            }
+                            Box(Modifier.size(26.dp).clip(CircleShape).background(chk)
+                                .border(2.dp, if (inside) Accent else Color.White.copy(alpha = 0.35f), CircleShape), contentAlignment = Alignment.Center) {
+                                if (inside) Icon(Icons.Rounded.Check, null, tint = Color(0xFF14102B), modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { vm.createPlaylistWith(newName, t); close() }, enabled = newName.isNotBlank()) { Text("Crear y añadir") }
-        },
-        dismissButton = { TextButton(onClick = close) { Text("Cancelar") } },
-        containerColor = Color(0xF21C1930),
-    )
+        }
+    }
 }
 
 // ======================= Descargas =======================
@@ -1447,7 +1525,7 @@ private fun LibraryScreen(vm: MusicViewModel, onBack: () -> Unit) {
                         Text(t.title, color = if (now) Accent else TextMain, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(listOfNotNull(t.artist.ifBlank { null }, fmt(t.durationMs)).joinToString(" · "), color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    AddButton { vm.addToPlaylistTrack = t }
+                    AddButton { vm.openAddSheet(t) }
                     IconButton(onClick = { confirm = true }) { Icon(Icons.Rounded.DeleteOutline, "Borrar", tint = TextFaint) }
                 }
                 if (confirm) AlertDialog(
@@ -1809,7 +1887,7 @@ private fun QueueScreen(vm: MusicViewModel, onBack: () -> Unit) {
                         }
                     }
                     if (now && vm.isPlaying) Icon(Icons.Rounded.GraphicEq, null, tint = Accent)
-                    AddButton { vm.addToPlaylistTrack = t }
+                    AddButton { vm.openAddSheet(t) }
                     IconButton(onClick = { vm.removeFromQueue(i) }) { Icon(Icons.Rounded.Close, "Quitar", tint = TextFaint) }
                 }
             }

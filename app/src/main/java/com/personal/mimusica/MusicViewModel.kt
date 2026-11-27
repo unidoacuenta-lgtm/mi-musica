@@ -744,6 +744,17 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
 
     // ---------- Playlists ----------
 
+    /** (+): guarda en "Mis me gusta" y abre el panel para elegir más playlists. */
+    fun openAddSheet(t: Track) {
+        if (!playlists.has(PlaylistStore.LIKES, t)) { playlists.toggle(PlaylistStore.LIKES, t); message = "❤ Añadida a Mis me gusta" }
+        addToPlaylistTrack = t
+    }
+
+    fun togglePlaylist(id: String, t: Track) {
+        val name = playlists.get(id)?.name ?: "Mis me gusta"
+        message = if (playlists.toggle(id, t)) "Añadida a «$name»" else "Quitada de «$name»"
+    }
+
     fun addToPlaylist(playlistId: String, t: Track) {
         val name = playlists.get(playlistId)?.name ?: return
         message = if (playlists.add(playlistId, t)) "Añadida a «$name»" else "Ya estaba en «$name»"
