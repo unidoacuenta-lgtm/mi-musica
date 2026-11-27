@@ -5,6 +5,11 @@ name: Publicar versión
 on:
   push:
     branches: [main]
+    # Los cambios de la app de PC no generan versión de Android
+    paths-ignore:
+      - 'web/**'
+      - 'desktop/**'
+      - '.github/workflows/escritorio.yml'
   workflow_dispatch:
 
 permissions:

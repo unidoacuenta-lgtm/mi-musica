@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Mi Música</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <!-- Fondo (degradado / portada / tu foto o GIF) + efectos animados -->
+  <div id="bg"><img id="bg-img" alt=""><div id="bg-dim"></div></div>
+  <canvas id="fx"></canvas>
+
+  <!-- Reproductores oficiales: el de YouTube se coloca sobre el hueco del video; el de SoundCloud va oculto -->
+  <div id="yt-host"><div id="yt-player"></div></div>
+  <iframe id="sc-frame" allow="autoplay" title="SoundCloud" tabindex="-1"></iframe>
+
+  <div id="shell">
+    <aside id="side">
+      <div class="brand">
+        <div class="logo">♪</div>
+        <div class="brand-text"><div id="app-title">Mi Música</div><div class="sub">Spotify · SoundCloud · YouTube</div></div>
+      </div>
+      <nav id="nav"></nav>
+      <div id="side-lists"></div>
+      <div id="update-box"></div>
+    </aside>
+    <main id="main">
+      <header id="top">
+        <div id="search" class="glass">
+          <svg viewBox="0 0 24 24" class="ic"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+          <input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Canción, artista o enlace…  (Ctrl+K)">
+          <button id="q-clear" class="icon-btn" title="Borrar" hidden>✕</button>
+          <div id="filter-slot"></div>
+        </div>
+        <div id="suggest" hidden></div>
+      </header>
+      <section id="view"></section>
+    </main>
+  </div>
+
+  <div id="np" hidden></div>
+  <footer id="bar"></footer>
+  <div id="menu" hidden></div>
+  <div id="modal-root"></div>
+  <div id="toast"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,60 @@
+# App de PC (Windows): compila el instalador y lo publica en el release "pc".
+# La app instalada lo detecta, se descarga sola y ofrece reiniciar para actualizar.
+name: App de PC
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'desktop/**'
+      - '.github/workflows/escritorio.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: escritorio
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Versión
+        run: echo "PC_VERSION=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
+
+      - name: Compilar instalador
+        working-directory: desktop
+        env:
+          NOTES: ${{ github.event.head_commit.message }}
+        run: |
+          npm ci
+          npm version "$PC_VERSION" --no-git-tag-version --allow-same-version
+          CLEAN=$(printf '%s\n' "$NOTES" | grep -v -E '^(Co-Authored-By|Claude-Session|Signed-off-by):' || true)
+          npx electron-builder --win nsis --x64 --publish never -c.releaseInfo.releaseNotes="${CLEAN:-Mejoras y correcciones}"
+          ls -la dist
+
+      - name: Publicar en el release "pc"
+        working-directory: desktop/dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view pc >/dev/null 2>&1; then
+            gh release create pc --prerelease --title "Mi Música para PC" \
+              --notes "Instalador de Mi Música para Windows: descarga **MiMusica-Setup.exe**. La app se actualiza sola."
+          fi
+          gh release upload pc MiMusica-Setup.exe MiMusica-Setup.exe.blockmap latest.yml --clobber
+          gh release edit pc --prerelease --title "Mi Música para PC $PC_VERSION"

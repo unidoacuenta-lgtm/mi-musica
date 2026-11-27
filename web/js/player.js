@@ -1,0 +1,327 @@
+// Reproductor: cola, aleatorio/repetir/autoplay y los tres motores (Spotify, YouTube, SoundCloud)
+import { state, set, current, prefs, playLog, mergeKey, toast } from './store.js';
+import { spotify, getLyrics, autoplayFor } from './services.js';
+
+let yt = null, ytReady = false, ytPending = null, ytWatch = null;
+let sc = null, scFrame = null, scLastProgress = 0;
+let spPoll = null, spBase = 0, spStamp = 0, spLastPos = 0, spLastDur = 0;
+let errorStreak = 0, unshuffled = null, autoplayJob = null;
+
+const loadScript = (src) => new Promise((ok, fail) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = fail; document.head.appendChild(s); });
+
+// ======================= INICIO =======================
+
+export function initPlayers() {
+  window.onYouTubeIframeAPIReady = () => {
+    yt = new YT.Player('yt-player', {
+      width: '100%', height: '100%',
+      playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3, fs: 0, disablekb: 1, origin: location.origin },
+      events: {
+        onReady: () => { ytReady = true; yt.setVolume(state.volume); if (ytPending) { yt.loadVideoById(ytPending); ytPending = null; } },
+        onStateChange: (e) => onYtState(e.data),
+        onError: (e) => onYtError(e.data),
+      },
+    });
+  };
+  loadScript('https://www.youtube.com/iframe_api').catch(() => toast('No se pudo cargar YouTube (¿sin internet?)'));
+  loadScript('https://w.soundcloud.com/player/api.js').catch(() => {});
+
+  // Barra de progreso fluida entre avisos
+  setInterval(() => {
+    const t = current(); if (!t) return;
+    if (t.source === 'YOUTUBE' && ytReady && state.playing) {
+      state.positionMs = (yt.getCurrentTime?.() || 0) * 1000;
+      const d = (yt.getDuration?.() || 0) * 1000; if (d > 0) state.durationMs = d;
+    } else if (t.source === 'SPOTIFY' && state.playing) {
+      const p = spBase + (performance.now() - spStamp);
+      state.positionMs = state.durationMs > 0 ? Math.min(p, state.durationMs) : p;
+    }
+  }, 250);
+
+  // Teclas de música del teclado / controles de Windows
+  if ('mediaSession' in navigator) {
+    const ms = navigator.mediaSession;
+    ms.setActionHandler('play', () => { if (!state.playing) togglePlay(); });
+    ms.setActionHandler('pause', () => { if (state.playing) togglePlay(); });
+    ms.setActionHandler('nexttrack', () => next());
+    ms.setActionHandler('previoustrack', () => previous());
+    try { ms.setActionHandler('seekto', (d) => seek(d.seekTime * 1000)); } catch {}
+  }
+}
+
+function updateMediaSession() {
+  const t = current();
+  if (!('mediaSession' in navigator) || !t) return;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: t.title, artist: t.artist, album: 'Mi Música',
+    artwork: t.artwork ? [{ src: t.artworkHd || t.artwork, sizes: '512x512' }] : [],
+  });
+}
+
+// ======================= COLA =======================
+
+export function playNow(t) {
+  const at = state.index < 0 ? 0 : state.index + 1;
+  state.queue.splice(at, 0, t);
+  if (unshuffled) unshuffled.push(t);
+  playIndex(at);
+}
+
+export function addToQueue(t) {
+  state.queue.push(t); if (unshuffled) unshuffled.push(t);
+  toast(`Añadida a la cola: ${t.title}`);
+  if (state.index < 0) playIndex(state.queue.length - 1); else set({ queue: [...state.queue] });
+}
+
+export function playAll(list, start = 0, shuffled = null) {
+  if (!list.length) return;
+  stopAll();
+  if (shuffled !== null && shuffled !== state.shuffle) { state.shuffle = shuffled; prefs.set('shuffle', shuffled); }
+  state.autoplayRefs = new Set();
+  const items = [...list];
+  if (state.shuffle) {
+    unshuffled = items;
+    const first = shuffled === true ? items[Math.floor(Math.random() * items.length)] : items[Math.max(0, Math.min(start, items.length - 1))];
+    const rest = items.filter((x) => x !== first).sort(() => Math.random() - 0.5);
+    state.queue = [first, ...rest]; state.index = -1; playIndex(0);
+  } else {
+    unshuffled = null; state.queue = items; state.index = -1; playIndex(Math.max(0, Math.min(start, items.length - 1)));
+  }
+}
+
+export function toggleShuffle() {
+  const on = !state.shuffle; state.shuffle = on; prefs.set('shuffle', on);
+  if (on) {
+    unshuffled = [...state.queue];
+    const head = state.queue.slice(0, state.index + 1);
+    const rest = state.queue.slice(state.index + 1).sort(() => Math.random() - 0.5);
+    state.queue = [...head, ...rest];
+    toast('Aleatorio activado');
+  } else {
+    if (unshuffled) {
+      const cur = current(); const now = state.queue;
+      const ordered = [...unshuffled.filter((x) => now.includes(x)), ...now.filter((x) => !unshuffled.includes(x))];
+      state.queue = ordered; state.index = cur ? ordered.indexOf(cur) : -1;
+    }
+    unshuffled = null; toast('Aleatorio desactivado');
+  }
+  set({ queue: [...state.queue] });
+}
+
+export function cycleRepeat() {
+  const r = { OFF: 'ALL', ALL: 'ONE', ONE: 'OFF' }[state.repeat];
+  prefs.set('repeat', r); set({ repeat: r });
+  toast({ OFF: 'Repetir desactivado', ALL: 'Repetir toda la cola', ONE: 'Repetir esta canción' }[r]);
+}
+
+export function toggleAutoplay() {
+  const on = !state.autoplay; prefs.set('autoplay', on); set({ autoplay: on });
+  toast(on ? 'Autoplay activado: al terminar la cola seguirá con canciones parecidas' : 'Autoplay desactivado');
+  if (on) prefetchAutoplay();
+}
+
+export function removeFromQueue(i) {
+  const t = state.queue[i]; if (!t) return;
+  if (unshuffled) unshuffled = unshuffled.filter((x) => x !== t);
+  if (i === state.index) {
+    stopAll(); state.queue.splice(i, 1);
+    if (!state.queue.length) { state.index = -1; set({ playing: false, queue: [] }); }
+    else playIndex(Math.min(i, state.queue.length - 1));
+  } else {
+    state.queue.splice(i, 1); if (i < state.index) state.index--;
+    set({ queue: [...state.queue] });
+  }
+}
+
+export function clearQueue() {
+  stopAll(); unshuffled = null; autoplayJob = null;
+  set({ queue: [], index: -1, playing: false, positionMs: 0, durationMs: 0, autoplayRefs: new Set() });
+}
+
+export async function next() {
+  if (state.index + 1 < state.queue.length) return playIndex(state.index + 1);
+  if (state.repeat !== 'OFF' && state.queue.length) {
+    if (state.shuffle) state.queue.sort(() => Math.random() - 0.5);
+    return playIndex(0);
+  }
+  if (state.autoplay && current()) {
+    set({ busy: true });
+    await fetchAutoplay();
+    set({ busy: false });
+    if (state.index + 1 < state.queue.length) return playIndex(state.index + 1);
+    toast('No encontré más canciones para seguir');
+  }
+  set({ playing: false });
+}
+
+function onTrackEnded() { if (state.repeat === 'ONE') playIndex(state.index); else next(); }
+
+function skipAfterError() {
+  errorStreak++;
+  if (errorStreak >= Math.max(1, state.queue.length)) { errorStreak = 0; set({ playing: false }); return; }
+  if (state.index + 1 < state.queue.length || state.repeat === 'ALL') next(); else set({ playing: false });
+}
+
+export function previous() {
+  if (state.positionMs > 3000 || state.index <= 0) seek(0); else playIndex(state.index - 1);
+}
+
+function prefetchAutoplay() {
+  if (!state.autoplay || state.repeat !== 'OFF' || state.index < 0 || state.index < state.queue.length - 1) return;
+  fetchAutoplay();
+}
+
+function fetchAutoplay() {
+  if (autoplayJob) return autoplayJob;
+  const seed = current(); if (!seed) return Promise.resolve();
+  const exclude = new Set([...state.queue.map(mergeKey), ...playLog.recentKeys(60)]);
+  autoplayJob = autoplayFor(seed, exclude).then((list) => {
+    if (list.length && state.autoplay) {
+      state.queue.push(...list); list.forEach((t) => state.autoplayRefs.add(t.ref));
+      if (unshuffled) unshuffled.push(...list);
+      set({ queue: [...state.queue] });
+    }
+  }).catch(() => {}).finally(() => { autoplayJob = null; });
+  return autoplayJob;
+}
+
+// ======================= REPRODUCCIÓN =======================
+
+export function playIndex(i) {
+  const t = state.queue[i]; if (!t) return;
+  const prev = current();
+  state.index = i;
+  set({ index: i, positionMs: 0, durationMs: t.durationMs || 0, playing: false, queue: [...state.queue] });
+  playLog.add(t);
+  prefetchAutoplay();
+  if (prev && prev.source !== t.source) stopSource(prev.source);
+  clearInterval(spPoll); clearTimeout(ytWatch);
+  if (t.source === 'SPOTIFY') playSpotify(t);
+  else if (t.source === 'YOUTUBE') playYouTube(t);
+  else if (t.source === 'SOUNDCLOUD') playSoundCloud(t);
+  updateMediaSession();
+  if (state.showLyrics || state.npOpen) loadLyrics();
+}
+
+export function togglePlay() {
+  const t = current(); if (!t) return;
+  const play = !state.playing;
+  if (t.source === 'SPOTIFY') {
+    (play ? spotify.resume() : spotify.pause()).then(() => { spStamp = performance.now(); spBase = state.positionMs; set({ playing: play }); if (play) startSpotifyPoll(); })
+      .catch((e) => toast(e.message));
+  } else if (t.source === 'YOUTUBE') { if (ytReady) play ? yt.playVideo() : yt.pauseVideo(); }
+  else if (t.source === 'SOUNDCLOUD') { if (sc) play ? sc.play() : sc.pause(); }
+}
+
+export function seek(ms) {
+  const t = current(); if (!t) return;
+  state.positionMs = ms;
+  if (t.source === 'SPOTIFY') { spBase = ms; spStamp = performance.now(); spotify.seek(ms).catch(() => {}); }
+  else if (t.source === 'YOUTUBE' && ytReady) yt.seekTo(ms / 1000, true);
+  else if (t.source === 'SOUNDCLOUD' && sc) sc.seekTo(ms);
+}
+
+let volTimer = null;
+export function setVolume(v) {
+  v = Math.max(0, Math.min(100, Math.round(v)));
+  state.volume = v; prefs.set('volume', v);
+  if (ytReady) yt.setVolume(v);
+  if (sc) sc.setVolume(v);
+  if (current()?.source === 'SPOTIFY') { clearTimeout(volTimer); volTimer = setTimeout(() => spotify.volume(v).catch(() => {}), 250); }
+}
+
+function stopSource(src) {
+  if (src === 'SPOTIFY') { clearInterval(spPoll); spotify.pause().catch(() => {}); }
+  else if (src === 'YOUTUBE') { clearTimeout(ytWatch); if (ytReady) yt.pauseVideo(); }
+  else if (src === 'SOUNDCLOUD') { if (sc) sc.pause(); }
+}
+function stopAll() { const t = current(); if (t) stopSource(t.source); }
+
+// ---- Spotify (app de Spotify de la PC) ----
+async function playSpotify(t) {
+  set({ busy: true });
+  try {
+    await spotify.play(t.ref);
+    errorStreak = 0; spBase = 0; spStamp = performance.now();
+    set({ playing: true });
+    startSpotifyPoll();
+  } catch (e) { toast(e.message); }
+  set({ busy: false });
+}
+
+function startSpotifyPoll() {
+  clearInterval(spPoll);
+  spLastPos = 0; spLastDur = 0;
+  const ref = current()?.ref;
+  spPoll = setInterval(async () => {
+    const t = current();
+    if (!t || t.source !== 'SPOTIFY' || t.ref !== ref) { clearInterval(spPoll); return; }
+    let st; try { st = await spotify.state(); } catch { return; }
+    if (!st) return;
+    const nearEnd = spLastDur > 0 && spLastPos >= spLastDur - 3000;
+    if (nearEnd && (st.uri !== t.ref || (!st.playing && st.progressMs < spLastPos))) { clearInterval(spPoll); onTrackEnded(); return; }
+    if (st.uri === t.ref) {
+      spBase = st.progressMs; spStamp = performance.now();
+      state.positionMs = st.progressMs; if (st.durationMs) state.durationMs = st.durationMs;
+      spLastPos = st.progressMs; spLastDur = st.durationMs;
+      if (st.playing !== state.playing) set({ playing: st.playing });
+    }
+  }, 1000);
+}
+
+// ---- YouTube ----
+function playYouTube(t) {
+  if (ytReady) yt.loadVideoById(t.ref); else ytPending = t.ref;
+  ytWatch = setTimeout(() => {
+    if (current()?.ref === t.ref && !state.playing && state.positionMs === 0)
+      toast(ytReady ? 'YouTube no empezó a reproducir. Toca ▶ o prueba otro resultado' : 'El reproductor de YouTube no cargó. Revisa tu conexión');
+  }, 15000);
+}
+function onYtState(s) {
+  if (current()?.source !== 'YOUTUBE') return;
+  if (s === 1) { errorStreak = 0; clearTimeout(ytWatch); set({ playing: true }); }
+  else if (s === 2) set({ playing: false });
+  else if (s === 0) { set({ playing: false }); onTrackEnded(); }
+}
+function onYtError(code) {
+  if (current()?.source !== 'YOUTUBE') return;
+  clearTimeout(ytWatch);
+  toast({ 101: 'Este video no permite reproducirse fuera de YouTube. Saltando…', 150: 'Este video no permite reproducirse fuera de YouTube. Saltando…', 100: 'El video no existe o es privado. Saltando…' }[code]
+    || `YouTube no pudo reproducir este video (error ${code}). Saltando…`);
+  skipAfterError();
+}
+
+// ---- SoundCloud ----
+function playSoundCloud(t) {
+  const url = t.ref;
+  if (!window.SC) { toast('SoundCloud no cargó todavía'); return; }
+  if (!sc) {
+    scFrame = document.getElementById('sc-frame');
+    scFrame.src = 'https://w.soundcloud.com/player/?url=' + encodeURIComponent(url) + '&auto_play=true&visual=false&hide_related=true';
+    sc = SC.Widget(scFrame);
+    const E = SC.Widget.Events;
+    sc.bind(E.READY, () => { sc.setVolume(state.volume); sc.play(); });
+    sc.bind(E.PLAY, () => { if (current()?.source !== 'SOUNDCLOUD') return; errorStreak = 0; sc.getDuration((d) => { if (d) state.durationMs = d; }); set({ playing: true }); });
+    sc.bind(E.PAUSE, () => { if (current()?.source === 'SOUNDCLOUD') set({ playing: false }); });
+    sc.bind(E.PLAY_PROGRESS, (e) => { if (current()?.source === 'SOUNDCLOUD') state.positionMs = e.currentPosition; });
+    sc.bind(E.FINISH, () => { if (current()?.source === 'SOUNDCLOUD') { set({ playing: false }); onTrackEnded(); } });
+    sc.bind(E.ERROR, () => { if (current()?.source === 'SOUNDCLOUD') { toast('SoundCloud no pudo reproducir esta canción'); skipAfterError(); } });
+  } else {
+    sc.load(url, { auto_play: true, callback: () => { sc.setVolume(state.volume); sc.play(); } });
+  }
+}
+
+// ======================= LETRAS =======================
+
+export async function loadLyrics() {
+  const t = current(); if (!t || state.lyricsFor === t.ref) return;
+  set({ lyricsFor: t.ref, lyrics: null, lyricsLoading: true });
+  for (let i = 0; i < 6 && !(state.durationMs > 0); i++) await new Promise((r) => setTimeout(r, 500));
+  const l = await getLyrics(t, state.durationMs).catch(() => null);
+  if (current()?.ref === t.ref) set({ lyrics: l, lyricsLoading: false });
+}
+
+export function toggleLyrics() {
+  const on = !state.showLyrics; prefs.set('showLyrics', on); set({ showLyrics: on });
+  if (on) loadLyrics();
+}

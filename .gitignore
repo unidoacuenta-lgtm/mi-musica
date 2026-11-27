@@ -10,3 +10,8 @@ firma/
 *.jks
 MiMusica.apk
 MiMusica-codigo.zip
+
+# App de PC
+desktop/node_modules/
+desktop/dist/
+!desktop/build/
