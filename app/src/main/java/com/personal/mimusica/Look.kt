@@ -49,6 +49,19 @@ object Look {
     /** En la pantalla de reproducción, usar la portada de la canción como fondo. */
     var nowPlayingArtwork by mutableStateOf(true)
 
+    // Efectos animados
+    var effect by mutableStateOf(Effect.NONE)
+    /** 0..1 → de 12 a 240 partículas */
+    var effAmount by mutableFloatStateOf(0.35f)
+    /** 0.2 .. 3 */
+    var effSpeed by mutableFloatStateOf(1f)
+    /** 0.5 .. 2 */
+    var effSize by mutableFloatStateOf(1f)
+    /** 0.15 .. 1 */
+    var effOpacity by mutableFloatStateOf(0.8f)
+    /** Pintar las partículas con el color principal */
+    var effAccent by mutableStateOf(false)
+
     fun load(prefs: Prefs) {
         val j = runCatching { JSONObject(prefs.look) }.getOrNull() ?: return
         accent = Color(j.optInt("accent", defaultAccent.toArgb()))
@@ -60,6 +73,12 @@ object Look {
         glass = j.optDouble("glass", 1.0).toFloat()
         title = j.optString("title", "Mi Música").ifBlank { "Mi Música" }
         nowPlayingArtwork = j.optBoolean("npArt", true)
+        effect = runCatching { Effect.valueOf(j.optString("fx", "NONE")) }.getOrDefault(Effect.NONE)
+        effAmount = j.optDouble("fxAmount", 0.35).toFloat()
+        effSpeed = j.optDouble("fxSpeed", 1.0).toFloat()
+        effSize = j.optDouble("fxSize", 1.0).toFloat()
+        effOpacity = j.optDouble("fxOpacity", 0.8).toFloat()
+        effAccent = j.optBoolean("fxAccent", false)
     }
 
     fun save(prefs: Prefs) {
@@ -67,12 +86,15 @@ object Look {
             .put("accent", accent.toArgb()).put("bg", bgMode.name).put("photo", photo ?: "")
             .put("gradient", gradient).put("blur", blur.toDouble()).put("dim", dim.toDouble())
             .put("glass", glass.toDouble()).put("title", title).put("npArt", nowPlayingArtwork)
+            .put("fx", effect.name).put("fxAmount", effAmount.toDouble()).put("fxSpeed", effSpeed.toDouble())
+            .put("fxSize", effSize.toDouble()).put("fxOpacity", effOpacity.toDouble()).put("fxAccent", effAccent)
             .toString()
     }
 
     fun reset(prefs: Prefs) {
         accent = defaultAccent; bgMode = BgMode.ARTWORK; photo = null; gradient = 0
         blur = 0.85f; dim = 0.45f; glass = 1f; title = "Mi Música"; nowPlayingArtwork = true
+        effect = Effect.NONE; effAmount = 0.35f; effSpeed = 1f; effSize = 1f; effOpacity = 0.8f; effAccent = false
         save(prefs)
     }
 }

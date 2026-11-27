@@ -859,7 +859,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
             runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val app = getApplication<Application>()
-                    val f = java.io.File(app.filesDir, "fondo_${System.currentTimeMillis()}.jpg")
+                    val ext = when (app.contentResolver.getType(uri)) { "image/gif" -> "gif"; "image/webp" -> "webp"; "image/png" -> "png"; else -> "jpg" }
+                    val f = java.io.File(app.filesDir, "fondo_${System.currentTimeMillis()}.$ext")
                     app.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { i.copyTo(it) } }
                         ?: throw ApiException("No se pudo leer la foto")
                     f
@@ -868,6 +869,29 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
                 Look.photo?.let { old -> if (old != f.absolutePath) java.io.File(old).delete() }
                 Look.photo = f.absolutePath; Look.bgMode = BgMode.PHOTO; saveLook()
             }.onFailure { message = it.message }
+        }
+    }
+
+    /** Fondo desde un enlace directo a un GIF / imagen (p. ej. ...gif). */
+    fun setBackgroundFromUrl(raw: String) {
+        val url = raw.trim()
+        if (!url.startsWith("http")) { message = "Pega un enlace que empiece con http"; return }
+        viewModelScope.launch {
+            runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    Http.client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
+                        val type = r.body?.contentType()
+                        if (!r.isSuccessful || type?.type != "image") throw ApiException("Ese enlace no es una imagen o GIF directo")
+                        val f = java.io.File(getApplication<Application>().filesDir, "fondo_${System.currentTimeMillis()}.${type.subtype.take(4)}")
+                        r.body!!.byteStream().use { i -> f.outputStream().use { i.copyTo(it) } }
+                        f
+                    }
+                }
+            }.onSuccess { f ->
+                Look.photo?.let { old -> java.io.File(old).delete() }
+                Look.photo = f.absolutePath; Look.bgMode = BgMode.PHOTO; saveLook()
+                message = "Fondo actualizado ✔"
+            }.onFailure { message = if (it is ApiException) it.message else "No se pudo descargar: ${it.message}" }
         }
     }
 

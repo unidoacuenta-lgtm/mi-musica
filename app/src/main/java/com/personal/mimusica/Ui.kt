@@ -175,7 +175,7 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean
         LaunchedEffect(current) { if (current == null) expanded = false }
 
         Box(Modifier.fillMaxSize()) {
-            GlassBackground(current?.artwork, current?.source?.color)
+            GlassBackground(current?.artwork, current?.source?.color, effects = !expanded)
 
             // WebView invisible del widget de SoundCloud
             AndroidView(factory = { scWebView.also { (it.parent as? ViewGroup)?.removeView(it) } },
@@ -259,7 +259,7 @@ private fun BottomNav(screen: Screen, onSelect: (Screen) -> Unit) {
 // ======================= Fondo =======================
 
 @Composable
-private fun GlassBackground(artwork: String?, tint: Color?, forceArtwork: Boolean = false) {
+private fun GlassBackground(artwork: String?, tint: Color?, forceArtwork: Boolean = false, effects: Boolean = true) {
     val ctx = LocalContext.current
     val mode = if (forceArtwork && artwork != null) BgMode.ARTWORK else Look.bgMode
     val grad = Look.gradients.getOrElse(if (mode == BgMode.GRADIENT) Look.gradient else 0) { Look.gradients[0] }.second
@@ -284,8 +284,10 @@ private fun GlassBackground(artwork: String?, tint: Color?, forceArtwork: Boolea
                 }
             }
             BgMode.PHOTO -> Look.photo?.let { path ->
-                val req = remember(path, px) { ImageRequest.Builder(ctx).data(java.io.File(path)).size(px).allowHardware(true).build() }
-                AsyncImage(req, null, contentScale = ContentScale.Crop, filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
+                // Foto o GIF animado (los GIF también se pueden difuminar)
+                val req = remember(path, px) { ImageRequest.Builder(ctx).data(java.io.File(path)).size(px).build() }
+                AsyncImage(req, null, imageLoader = AnimatedImages.loader(ctx), contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
             }
             BgMode.GRADIENT -> {}
         }
@@ -295,6 +297,8 @@ private fun GlassBackground(artwork: String?, tint: Color?, forceArtwork: Boolea
             Color(0xFF0B0A14).copy(alpha = d * 0.7f), Color(0xFF0B0A14).copy(alpha = (d * 1.1f).coerceAtMost(1f)),
             Color(0xFF07070C).copy(alpha = (d * 1.5f).coerceAtMost(1f)),
         ))))
+        // Lluvia, nieve, pétalos… (encima del fondo, debajo de los botones)
+        EffectsLayer(active = effects)
     }
 }
 
@@ -1631,7 +1635,7 @@ private fun LookScreen(vm: MusicViewModel, onBack: () -> Unit) {
                         Spacer(Modifier.width(12.dp))
                         OutlinedButton(onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                             shape = CircleShape, border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))) {
-                            Icon(Icons.Rounded.Image, null, tint = TextMain); Spacer(Modifier.width(6.dp)); Text("Elegir otra foto", color = TextMain)
+                            Icon(Icons.Rounded.Image, null, tint = TextMain); Spacer(Modifier.width(6.dp)); Text("Elegir foto o GIF", color = TextMain)
                         }
                     }
                     BgMode.GRADIENT -> FlowRowSimple(Look.gradients.indices.toList()) { gi ->
@@ -1642,6 +1646,18 @@ private fun LookScreen(vm: MusicViewModel, onBack: () -> Unit) {
                                 .border(if (on) 3.dp else 1.dp, if (on) Accent else Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp)))
                             Text(name, color = if (on) TextMain else TextFaint, fontSize = 11.sp)
                         }
+                    }
+                }
+                if (Look.bgMode == BgMode.PHOTO) {
+                    Text("Puede ser una foto o un GIF animado de tu galería, o pega el enlace directo de un GIF:", color = TextFaint, fontSize = 12.sp)
+                    var gifUrl by remember { mutableStateOf("") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(gifUrl, { gifUrl = it }, singleLine = true, placeholder = { Text("https://…gif", color = TextFaint) },
+                            shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Color.White.copy(alpha = 0.2f)))
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { vm.setBackgroundFromUrl(gifUrl) }, enabled = gifUrl.isNotBlank(), shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF14102B))) { Text("Usar") }
                     }
                 }
                 if (Look.bgMode != BgMode.GRADIENT) {
@@ -1657,6 +1673,33 @@ private fun LookScreen(vm: MusicViewModel, onBack: () -> Unit) {
                     }
                     Switch(Look.nowPlayingArtwork, { Look.nowPlayingArtwork = it; save() },
                         colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Color.White))
+                }
+            }
+
+            // ---- Efectos ----
+            Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Efectos", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                FlowRowSimple(Effect.entries) { e ->
+                    val on = Look.effect == e
+                    Text(e.label, color = if (on) Color(0xFF14102B) else TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clip(CircleShape).background(if (on) TextMain else Color.White.copy(alpha = 0.08f))
+                            .clickable { Look.effect = e; save() }.padding(horizontal = 14.dp, vertical = 9.dp))
+                }
+                if (Look.effect != Effect.NONE) {
+                    @Composable
+                    fun fxSlider(label: String, value: Float, shown: String, set: (Float) -> Unit) {
+                        Row { Text(label, color = TextDim, modifier = Modifier.weight(1f)); Text(shown, color = TextFaint, fontSize = 13.sp) }
+                        Slider(value, set, onValueChangeFinished = save, colors = sliderColors)
+                    }
+                    fxSlider("Cantidad", Look.effAmount, "${(12 + Look.effAmount * 228).toInt()}") { Look.effAmount = it }
+                    fxSlider("Velocidad", (Look.effSpeed - 0.2f) / 2.8f, "%.1fx".format(Look.effSpeed)) { Look.effSpeed = 0.2f + it * 2.8f }
+                    fxSlider("Tamaño", (Look.effSize - 0.5f) / 1.5f, "%.1fx".format(Look.effSize)) { Look.effSize = 0.5f + it * 1.5f }
+                    fxSlider("Opacidad", (Look.effOpacity - 0.15f) / 0.85f, "${(Look.effOpacity * 100).toInt()}%") { Look.effOpacity = 0.15f + it * 0.85f }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Usar mi color principal", color = TextMain, modifier = Modifier.weight(1f))
+                        Switch(Look.effAccent, { Look.effAccent = it; save() },
+                            colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Color.White))
+                    }
                 }
             }
 
