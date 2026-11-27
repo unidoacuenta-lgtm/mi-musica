@@ -7,6 +7,13 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import android.view.View
+import android.widget.FrameLayout
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Rect
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
@@ -35,7 +42,33 @@ class MainActivity : ComponentActivity() {
         }
 
         handleIntent(intent)
-        setContent { MiMusicaApp(vm, ytPlayer.webView, scPlayer.webView) }
+        setContent { MiMusicaApp(vm, scPlayer.webView) }
+
+        // El reproductor de YouTube es una vista normal de Android (no va dentro de Compose):
+        // - escondido DETRÁS de la interfaz mientras no se ve el video (sigue sonando)
+        // - ENCIMA, exactamente sobre el hueco del video, en la pantalla de reproducción
+        val root = findViewById<FrameLayout>(android.R.id.content)
+        val yt = ytPlayer.webView
+        yt.outlineProvider = null                    // sin sombra
+        yt.setOnTouchListener { _, _ -> true }       // los controles son los de Mi Música
+        root.addView(yt, 0, FrameLayout.LayoutParams(dp(200), dp(113)))
+        lifecycleScope.launch {
+            snapshotFlow { vm.videoSlot.bounds }.collect { placeVideo(it) }
+        }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
+
+    private fun placeVideo(b: Rect?) {
+        val v: View = ytPlayer.webView
+        val lp = v.layoutParams as FrameLayout.LayoutParams
+        val show = b != null && b.width > 4f && b.height > 4f
+        val w = if (show) b!!.width.roundToInt() else dp(200)
+        val h = if (show) b!!.height.roundToInt() else dp(113)
+        if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; v.layoutParams = lp }
+        v.translationX = if (show) b!!.left else 0f
+        v.translationY = if (show) b!!.top else 0f
+        v.translationZ = if (show) 100f else -100f   // encima o detrás de la interfaz
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -56,6 +89,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         vm.onPlayersReleased()
+        (ytPlayer.webView.parent as? android.view.ViewGroup)?.removeView(ytPlayer.webView)
         ytPlayer.webView.destroy()
         scPlayer.webView.destroy()
         super.onDestroy()

@@ -134,13 +134,13 @@ private val TOP_LEVEL = setOf(Screen.HOME, Screen.PLAYLISTS, Screen.LIBRARY, Scr
 // ======================= App =======================
 
 @Composable
-fun MiMusicaApp(vm: MusicViewModel, ytView: View, scWebView: WebView, initialExpanded: Boolean = false) {
+fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean = false) {
     MaterialTheme(colorScheme = AppColors) {
         val stack = remember { mutableStateListOf(Screen.HOME) }
         val screen = stack.last()
         var openPlaylist by remember { mutableStateOf<String?>(null) }
         var expanded by remember { mutableStateOf(initialExpanded) }
-        val videoSlot = remember { VideoSlot() }
+        val videoSlot = vm.videoSlot
         val snackbar = remember { SnackbarHostState() }
         val current = vm.current
 
@@ -183,7 +183,7 @@ fun MiMusicaApp(vm: MusicViewModel, ytView: View, scWebView: WebView, initialExp
                     }
                 }
                 if (current != null && !expanded) {
-                    MiniPlayer(vm, current, ytView, onOpen = { expanded = true })
+                    MiniPlayer(vm, current, onOpen = { expanded = true })
                 }
                 BottomNav(screen, onSelect = { go(it) })
             }
@@ -205,9 +205,6 @@ fun MiMusicaApp(vm: MusicViewModel, ytView: View, scWebView: WebView, initialExp
                         onEq = { expanded = false; go(Screen.EQ) })
                 }
             }
-
-            // Reproductor de YouTube: SIEMPRE el mismo, nunca se mueve de contenedor ni se recorta.
-            YouTubeHost(ytView, videoSlot)
         }
     }
 }
@@ -549,7 +546,7 @@ private fun SongRow(vm: MusicViewModel, g: SongGroup) {
 // ======================= Mini reproductor =======================
 
 @Composable
-private fun MiniPlayer(vm: MusicViewModel, t: Track, ytView: View, onOpen: () -> Unit) {
+private fun MiniPlayer(vm: MusicViewModel, t: Track, onOpen: () -> Unit) {
     val progress = if (vm.durationMs > 0) (vm.positionMs.toFloat() / vm.durationMs).coerceIn(0f, 1f) else 0f
     Column(
         Modifier.padding(horizontal = 10.dp, vertical = 8.dp).fillMaxWidth()
@@ -580,38 +577,8 @@ private fun MiniPlayer(vm: MusicViewModel, t: Track, ytView: View, onOpen: () ->
     }
 }
 
-/** Hueco donde debe verse el video (lo marca la pantalla de reproducción). */
+/** Hueco donde debe verse el video (lo marca la pantalla de reproducción; la Activity coloca ahí el reproductor). */
 class VideoSlot { var bounds by mutableStateOf<Rect?>(null) }
-
-/**
- * El WebView de YouTube vive siempre aquí, en la raíz:
- * - Con video visible: se coloca encima del hueco de la pantalla de reproducción.
- * - Modo Canción o sin YouTube: queda escondido detrás del fondo, pero sigue sonando
- *   (tamaño pequeño = YouTube baja la calidad del video y gasta menos datos).
- * Así nunca se cambia de contenedor ni se recorta, que es lo que dejaba el video en negro.
- */
-@Composable
-private fun YouTubeHost(ytView: View, slot: VideoSlot) {
-    val b = slot.bounds
-    val active = b != null && b.width > 4f && b.height > 4f
-    val density = LocalDensity.current
-    val w = if (active) with(density) { b!!.width.toDp() } else 200.dp
-    val h = if (active) with(density) { b!!.height.toDp() } else 113.dp
-    Box(
-        Modifier
-            .zIndex(if (active) 10f else -1f)
-            .offset { if (active) IntOffset(b!!.left.roundToInt(), b.top.roundToInt()) else IntOffset.Zero }
-            .size(w, h)
-    ) {
-        AndroidView(factory = { ytView.also { (it.parent as? ViewGroup)?.removeView(it) } }, modifier = Modifier.fillMaxSize())
-        // Capa que absorbe los toques: los controles son los de Mi Música, no los de YouTube
-        Box(Modifier.fillMaxSize().pointerInput(Unit) {
-            awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
-        })
-    }
-}
-
-// ======================= Reproduciendo =======================
 
 @Composable
 private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onClose: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit) {

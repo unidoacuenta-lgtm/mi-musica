@@ -92,6 +92,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     private var autoplayJob: Job? = null
 
     // ---------- YouTube: canción o video ----------
+    /** Dónde debe verse el video en pantalla (null = escondido, sigue sonando). */
+    val videoSlot = VideoSlot()
     var ytVideoMode by mutableStateOf(prefs.ytVideo)
         private set
     fun setYtVideo(on: Boolean) { ytVideoMode = on; prefs.ytVideo = on }

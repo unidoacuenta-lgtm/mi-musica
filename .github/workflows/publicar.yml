@@ -53,5 +53,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NOTES: ${{ github.event.head_commit.message }}
         run: |
+          # Notas = mensaje del commit sin las líneas técnicas del final
+          CLEAN=$(printf '%s\n' "$NOTES" | grep -v -E '^(Co-Authored-By|Claude-Session|Signed-off-by):' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' || true)
           gh release create "v$VERSION_CODE" "MiMusica-$VERSION_NAME.apk" \
-            --title "Versión $VERSION_NAME" --notes "${NOTES:-Mejoras y correcciones}"
+            --title "Versión $VERSION_NAME" --notes "${CLEAN:-Mejoras y correcciones}"
