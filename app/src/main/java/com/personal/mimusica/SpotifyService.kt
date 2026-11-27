@@ -112,7 +112,20 @@ class SpotifyService(private val context: Context, private val prefs: Prefs) {
         }
     }
 
-    data class ArtistInfo(val name: String, val genres: List<String>)
+    data class ArtistInfo(val name: String, val genres: List<String>, val image: String? = null)
+
+    /** Para el autocompletado: hasta 2 artistas y 3 canciones que empiezan como lo que escribes. */
+    suspend fun quick(q: String): Pair<List<ArtistInfo>, List<Track>> {
+        val enc = java.net.URLEncoder.encode(q, "UTF-8")
+        val j = getLimited("/search?type=artist,track&q=$enc", 4)
+        val artists = j.optJSONObject("artists")?.optJSONArray("items")?.mapObjects { a ->
+            val imgs = a.optJSONArray("images")
+            ArtistInfo(a.optString("name"), emptyList(),
+                imgs?.optJSONObject((imgs.length() - 1).coerceAtLeast(0))?.optString("url"))
+        }.orEmpty().take(2)
+        val tracks = j.optJSONObject("tracks")?.optJSONArray("items")?.mapObjects(::toTrack).orEmpty().take(3)
+        return artists to tracks
+    }
 
     /** GET con límite; si Spotify rechaza el límite (modo desarrollo), reintenta sin él. */
     private suspend fun getLimited(path: String, limit: Int): JSONObject {

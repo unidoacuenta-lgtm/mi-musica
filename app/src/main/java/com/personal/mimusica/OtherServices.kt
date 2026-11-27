@@ -6,6 +6,19 @@ import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 
+/** Predicciones de lo que vas a escribir (las mismas sugerencias de búsqueda de YouTube, sin clave). */
+object Suggest {
+    suspend fun fetch(q: String): List<String> {
+        val url = "https://suggestqueries.google.com/complete/search".toHttpUrl().newBuilder()
+            .addQueryParameter("client", "firefox").addQueryParameter("ds", "yt")
+            .addQueryParameter("hl", java.util.Locale.getDefault().language)
+            .addQueryParameter("ie", "utf-8").addQueryParameter("oe", "utf-8")
+            .addQueryParameter("q", q).build()
+        val arr = org.json.JSONArray(Http.call(Request.Builder().url(url).build())).optJSONArray(1) ?: return emptyList()
+        return (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+    }
+}
+
 /** YouTube / YouTube Music: búsqueda con la YouTube Data API v3 (clave gratis de Google Cloud). */
 class YouTubeService(private val prefs: Prefs) {
     val isConfigured get() = prefs.youtubeKey.isNotBlank()

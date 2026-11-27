@@ -63,6 +63,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import android.view.View
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -275,6 +281,10 @@ private fun GlassBackground(artwork: String?, tint: Color?) {
 @Composable
 private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -> Unit) {
     val focus = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    var field by remember { mutableStateOf(TextFieldValue(vm.query, TextRange(vm.query.length))) }
+    // Si la búsqueda cambia desde fuera (historial, enlace compartido…), la barra lo refleja
+    LaunchedEffect(vm.query) { if (vm.query != field.text) field = TextFieldValue(vm.query, TextRange(vm.query.length)) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -293,18 +303,21 @@ private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -
             Box(Modifier.weight(1f)) {
                 if (vm.query.isEmpty()) Text("Canción, artista o enlace…", color = TextFaint, fontSize = 16.sp)
                 BasicTextField(
-                    value = vm.query, onValueChange = { vm.query = it }, singleLine = true,
+                    value = field, onValueChange = { field = it; if (it.text != vm.query) vm.onQueryChange(it.text) }, singleLine = true,
                     textStyle = LocalTextStyle.current.copy(color = TextMain, fontSize = 16.sp),
                     cursorBrush = SolidColor(Accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); vm.search() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); vm.search(field.text) }),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
                 )
             }
             if (vm.query.isNotEmpty()) {
-                IconButton(onClick = { vm.query = "" }) { Icon(Icons.Rounded.Close, "Borrar", tint = TextDim) }
+                IconButton(onClick = { vm.onQueryChange("") }) { Icon(Icons.Rounded.Close, "Borrar", tint = TextDim) }
             } else Spacer(Modifier.width(14.dp))
         }
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Column(Modifier.fillMaxSize()) {
 
         // Filtros
         val chips = listOf<Source?>(null) + Source.entries
@@ -328,7 +341,81 @@ private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -
         if (vm.searching) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(2.dp).clip(CircleShape), color = Accent, trackColor = Color.Transparent)
 
         if (!vm.searchedOnce || vm.query.isBlank()) HomeEmpty(vm, onSettings) else Results(vm)
+        }
+
+        // Autocompletado (encima del contenido mientras escribes)
+        val showSuggest = focused && vm.query.isNotBlank() && vm.query.trim() != vm.lastSearched && vm.suggestions.isNotEmpty()
+        androidx.compose.animation.AnimatedVisibility(visible = showSuggest, enter = fadeIn() + slideInVertically { -it / 6 }, exit = fadeOut()) {
+            SuggestionsPanel(
+                vm,
+                onPick = { s ->
+                    focus.clearFocus()
+                    if (s.kind == Suggestion.Kind.TRACK && s.track != null) vm.playNow(s.track) else vm.search(s.text)
+                },
+                onFill = { s ->
+                    val t = s.text + " "
+                    field = TextFieldValue(t, TextRange(t.length)); vm.onQueryChange(t)
+                },
+            )
+        }
+        }
     }
+}
+
+@Composable
+private fun SuggestionsPanel(vm: MusicViewModel, onPick: (Suggestion) -> Unit, onFill: (Suggestion) -> Unit) {
+    val q = vm.query.trim()
+    LazyColumn(
+        Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(max = 460.dp)
+            .shadow(24.dp, RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(22.dp)).background(Color(0xF2171327))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp)),
+        contentPadding = PaddingValues(vertical = 6.dp),
+    ) {
+        items(vm.suggestions, key = { it.kind.name + it.text + (it.subtitle ?: "") }) { s ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onPick(s) }.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when (s.kind) {
+                    Suggestion.Kind.HISTORY -> SuggestIcon(Icons.Rounded.History)
+                    Suggestion.Kind.QUERY -> SuggestIcon(Icons.Rounded.Search)
+                    Suggestion.Kind.ARTIST -> Box(Modifier.size(40.dp).clip(CircleShape).background(Source.SPOTIFY.color.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Person, null, tint = TextDim)
+                        if (s.image != null) AsyncImage(s.image, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                    Suggestion.Kind.TRACK -> s.track?.let { Artwork(it, Modifier.size(40.dp), RoundedCornerShape(8.dp)) }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(highlight(s.text, q), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (s.subtitle != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                        SourceDot(Source.SPOTIFY); Spacer(Modifier.width(6.dp))
+                        Text(if (s.kind == Suggestion.Kind.TRACK) "Canción · ${s.subtitle}" else s.subtitle,
+                            color = TextFaint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (s.kind == Suggestion.Kind.TRACK) {
+                    Icon(Icons.Rounded.PlayArrow, "Reproducir", tint = TextDim, modifier = Modifier.padding(12.dp))
+                } else {
+                    IconButton(onClick = { onFill(s) }) { Icon(Icons.Rounded.NorthWest, "Completar", tint = TextFaint, modifier = Modifier.size(20.dp)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuggestIcon(icon: ImageVector) {
+    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { Icon(icon, null, tint = TextFaint, modifier = Modifier.size(22.dp)) }
+}
+
+/** Lo que ya escribiste en gris y lo que falta resaltado (como en Google/YouTube). */
+private fun highlight(text: String, typed: String) = buildAnnotatedString {
+    if (typed.isNotEmpty() && text.startsWith(typed, ignoreCase = true)) {
+        withStyle(SpanStyle(color = TextDim)) { append(text.substring(0, typed.length)) }
+        withStyle(SpanStyle(color = TextMain, fontWeight = FontWeight.SemiBold)) { append(text.substring(typed.length)) }
+    } else withStyle(SpanStyle(color = TextMain)) { append(text) }
 }
 
 @Composable

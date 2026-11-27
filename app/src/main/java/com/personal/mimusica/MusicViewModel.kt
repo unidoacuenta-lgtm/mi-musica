@@ -25,6 +25,11 @@ import kotlinx.coroutines.launch
 
 enum class RepeatMode { OFF, ALL, ONE }
 
+/** Una fila del autocompletado de la barra de búsqueda. */
+data class Suggestion(val kind: Kind, val text: String, val subtitle: String? = null, val image: String? = null, val track: Track? = null) {
+    enum class Kind { HISTORY, ARTIST, TRACK, QUERY }
+}
+
 class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer.Listener, YouTubeWebPlayer.Listener {
 
     val prefs = Prefs(app)
@@ -63,6 +68,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     val errors = mutableStateMapOf<Source, String>()
     var history by mutableStateOf(prefs.history)
     private var searchJob: Job? = null
+
+    // ---------- Autocompletado ----------
+    val suggestions = mutableStateListOf<Suggestion>()
+    /** Lo último que se buscó (para no mostrar sugerencias de algo ya buscado). */
+    var lastSearched by mutableStateOf("")
+        private set
+    private var suggestJob: Job? = null
 
     // ---------- Reproductor ----------
     val queue = mutableStateListOf<Track>()
@@ -145,6 +157,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         val text = q.trim()
         if (text.isEmpty()) return
         query = text
+        lastSearched = text
+        suggestJob?.cancel(); suggestions.clear()
         if (handleLink(text)) return
         history = (listOf(text) + history.filterNot { it.equals(text, true) }).take(12).also { prefs.history = it }
         searchJob?.cancel()
@@ -179,6 +193,45 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
             }
             jobs.forEach { it.await() }
             searching = false
+        }
+    }
+
+    /**
+     * Mientras escribes: historial al instante y, tras una pausa corta, artistas/canciones de Spotify
+     * y predicciones de texto de YouTube (cada grupo aparece en cuanto llega).
+     */
+    fun onQueryChange(text: String) {
+        query = text
+        suggestJob?.cancel()
+        val q = text.trim()
+        if (q.isEmpty() || q.contains("://")) { suggestions.clear(); return }
+        val hist = history.filter { it.contains(q, ignoreCase = true) && !it.equals(q, ignoreCase = true) }.take(2)
+            .map { Suggestion(Suggestion.Kind.HISTORY, it) }
+        var spot = emptyList<Suggestion>()
+        var preds = emptyList<Suggestion>()
+        fun publish() {
+            val seen = mutableSetOf<String>()
+            val all = (hist + spot + preds).filter { seen.add(it.kind.name.take(1) + it.text.lowercase()) }
+            // una predicción igual a un historial/artista sobra
+            val names = (hist + spot.filter { it.kind == Suggestion.Kind.ARTIST }).map { it.text.lowercase() }.toSet()
+            suggestions.clear()
+            suggestions.addAll(all.filter { it.kind != Suggestion.Kind.QUERY || (it.text.lowercase() !in names && !it.text.equals(q, true)) }.take(10))
+        }
+        publish()
+        suggestJob = viewModelScope.launch {
+            delay(250)
+            val sp = async {
+                if (!spotify.isConfigured || !spotify.isLoggedIn) return@async emptyList<Suggestion>()
+                runCatching { spotify.quick(q) }.getOrNull()?.let { (artists, tracks) ->
+                    artists.map { Suggestion(Suggestion.Kind.ARTIST, it.name, "Artista", it.image) } +
+                        tracks.map { Suggestion(Suggestion.Kind.TRACK, it.title, it.artist, it.artwork, it) }
+                }.orEmpty()
+            }
+            val yt = async {
+                runCatching { Suggest.fetch(q) }.getOrDefault(emptyList()).take(6).map { Suggestion(Suggestion.Kind.QUERY, it) }
+            }
+            preds = yt.await(); if (query.trim() == q) publish()
+            spot = sp.await(); if (query.trim() == q) publish()
         }
     }
 
