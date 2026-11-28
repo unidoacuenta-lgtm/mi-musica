@@ -282,7 +282,13 @@ async function playSpotify(t) {
       set({ playing: true, busy: false });
       // Si en 8 s no empezó a sonar dentro de la app, pasamos a la app de Spotify
       clearTimeout(sdkWatch);
-      sdkWatch = setTimeout(() => { if (viaSdk && current()?.ref === t.ref && !sdkConfirmed) sdkFallback('no empezó a sonar en 12 s'); }, 12000);
+      // Revisa que de verdad esté sonando aquí (si suena, aunque Spotify cambie el id de la canción, se queda)
+      sdkWatch = setTimeout(async () => {
+        if (!viaSdk || current()?.ref !== t.ref || sdkConfirmed) return;
+        const st = await sdk.getCurrentState().catch(() => null);
+        if (st && st.position > 0) { sdkConfirmed = true; return; }
+        sdkFallback('no empezó a sonar');
+      }, 12000);
       return;
     } catch (e) { console.warn('SDK', e); set({ spotifySdkError: 'Spotify rechazó la orden de reproducir: ' + e.message }); }
   }
@@ -319,7 +325,8 @@ function onSdkState(st) {
   const t = current();
   if (!st || !t || t.source !== 'SPOTIFY' || !viaSdk) return;
   const cur = st.track_window?.current_track;
-  const ours = cur && (cur.uri === t.ref || cur.linked_from?.uri === t.ref);
+  const id = t.ref.split(':').pop();
+  const ours = cur && (cur.uri === t.ref || cur.linked_from?.uri === t.ref || cur.id === id || cur.linked_from?.id === id || (!sdkConfirmed && !st.paused));
   const nearEnd = state.durationMs > 0 && state.positionMs >= state.durationMs - 4000;
   if (!ours) { if (sdkConfirmed && nearEnd) { sdkConfirmed = false; onTrackEnded(); } return; }
   const endedHere = sdkConfirmed && st.paused && st.position === 0 && (nearEnd || st.track_window?.previous_tracks?.some((p) => p.uri === t.ref));
