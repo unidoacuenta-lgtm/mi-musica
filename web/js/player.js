@@ -1,6 +1,7 @@
 // Reproductor: cola, aleatorio/repetir/autoplay y los tres motores (Spotify, YouTube, SoundCloud)
 import { state, set, current, prefs, playLog, mergeKey, toast } from './store.js';
 import { spotify, youtube, soundcloud, getLyrics, autoplayFor, ApiError } from './services.js';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let yt = null, ytReady = false, ytPending = null, ytWatch = null;
 let sc = null, scFrame = null, scLastProgress = 0;
@@ -252,16 +253,28 @@ export function initSpotifySdk() {
     sdk.addListener('account_error', () => fail('Reproducir dentro de Mi Música requiere Spotify Premium'));
     sdk.addListener('playback_error', ({ message }) => { if (viaSdk) sdkFallback(message); });
     sdk.addListener('player_state_changed', onSdkState);
-    sdk.connect();
+    sdk.connect().then((ok) => { if (!ok) fail('Spotify no aceptó conectar el reproductor interno'); });
+    // Si en 15 s no quedó listo, decimos por qué en vez de quedarnos esperando
+    setTimeout(() => { if (sdkState === 'loading') fail('El reproductor de Spotify no terminó de arrancar (¿Widevine sin descargar? Reinicia la app)'); }, 15000);
   };
   if (window.Spotify?.Player) window.onSpotifyWebPlaybackSDKReady();
   else loadScript('https://sdk.scdn.co/spotify-player.js').catch(() => fail('No se pudo cargar el reproductor de Spotify'));
 }
 
+/** Espera a que el reproductor interno esté listo (al abrir la app tarda unos segundos). */
+async function waitSdk(ms = 12000) {
+  if (sdkState === 'off' || sdkState === 'failed') { sdkState = sdkState === 'failed' ? 'off' : sdkState; initSpotifySdk(); }
+  const end = performance.now() + ms;
+  while (sdkState === 'loading' && performance.now() < end) await sleep(250);
+  return sdkState === 'ready' && !!sdkDevice;
+}
+
 async function playSpotify(t) {
   set({ busy: true });
   sdkConfirmed = false;
-  if (sdkState === 'ready' && sdkDevice && !sdkRejected) {
+  const inApp = prefs.get('spInApp', true);
+  if (inApp && !sdkRejected) await waitSdk();
+  if (inApp && sdkState === 'ready' && sdkDevice && !sdkRejected) {
     try {
       sdk.activateElement?.();
       await spotify.playOn(sdkDevice, t.ref);
@@ -269,11 +282,19 @@ async function playSpotify(t) {
       set({ playing: true, busy: false });
       // Si en 8 s no empezó a sonar dentro de la app, pasamos a la app de Spotify
       clearTimeout(sdkWatch);
-      sdkWatch = setTimeout(() => { if (viaSdk && current()?.ref === t.ref && !sdkConfirmed) sdkFallback('no empezó a sonar'); }, 8000);
+      sdkWatch = setTimeout(() => { if (viaSdk && current()?.ref === t.ref && !sdkConfirmed) sdkFallback('no empezó a sonar en 12 s'); }, 12000);
       return;
-    } catch (e) { console.warn('SDK', e); }
+    } catch (e) { console.warn('SDK', e); set({ spotifySdkError: 'Spotify rechazó la orden de reproducir: ' + e.message }); }
   }
   viaSdk = false;
+  // Con «Reproducir dentro de Mi Música» activado NUNCA abrimos la app de Spotify: avisamos el motivo
+  if (inApp) {
+    sdkRejected = false;
+    const why = state.spotifySdkError || 'el reproductor interno no está listo';
+    toast('Spotify no pudo sonar dentro de Mi Música: ' + why, 9000);
+    set({ busy: false, playing: false });
+    return;
+  }
   try {
     await spotify.play(t.ref);
     errorStreak = 0; spBase = 0; spStamp = performance.now();
@@ -287,11 +308,11 @@ async function playSpotify(t) {
 function sdkFallback(why) {
   clearTimeout(sdkWatch);
   const t = current();
-  sdkRejected = true; viaSdk = false;
-  set({ spotifySdkError: `Spotify no dejó sonar dentro de la app (${why}). Falta la firma de castLabs (Ajustes → Spotify). Mientras tanto se usa la app de Spotify` });
-  toast('Spotify no dejó sonar dentro de la app; usando la app de Spotify');
+  viaSdk = false;
+  set({ spotifySdkError: `Spotify no dejó sonar dentro de la app (${why})`, playing: false });
   try { sdk?.pause(); } catch {}
-  if (t?.source === 'SPOTIFY') playSpotify(t);
+  if (!prefs.get('spInApp', true)) { sdkRejected = true; if (t?.source === 'SPOTIFY') playSpotify(t); }
+  else toast(`Spotify no dejó sonar dentro de Mi Música (${why}). Mira Ajustes → Spotify`, 9000);
 }
 
 function onSdkState(st) {

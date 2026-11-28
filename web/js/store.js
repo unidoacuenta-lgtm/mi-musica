@@ -68,14 +68,14 @@ export function set(patch) {
 
 // ---- aviso flotante ----
 let toastTimer = null;
-export function toast(msg) {
+export function toast(msg, ms = 3800) {
   if (!msg) return;
   const el = document.getElementById('toast');
   if (!el) return;
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 3800);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
 // ---- utilidades ----
