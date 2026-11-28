@@ -1,5 +1,5 @@
 // Mi Música para PC (Windows) — proceso principal de Electron
-const { app, BrowserWindow, ipcMain, shell, net, components } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, net, components, session } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
@@ -122,6 +122,17 @@ app.whenReady().then(async () => {
   // Widevine (protección de Spotify): se descarga/actualiza sola la primera vez
   try { if (components) await components.whenReady(); } catch (e) { console.error('Widevine no disponible', e); }
   try { await startServer(); } catch (e) { console.error('No se pudo abrir el puerto', PORT, e); }
+  // YouTube exige que el reproductor incrustado se identifique con la dirección de una app (no "127.0.0.1"):
+  // usamos la misma identidad que la app del teléfono.
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['https://www.youtube.com/*', 'https://www.youtube-nocookie.com/*', 'https://*.googlevideo.com/*', 'https://*.ytimg.com/*'] },
+    (details, cb) => {
+      const h = details.requestHeaders;
+      const ref = h.Referer || h.referer || '';
+      if (!ref || ref.startsWith(`http://127.0.0.1:${PORT}`)) { delete h.referer; h.Referer = 'https://com.personal.mimusica/'; }
+      cb({ requestHeaders: h });
+    },
+  );
   createWindow();
   if (app.isPackaged) {
     setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 8000);
