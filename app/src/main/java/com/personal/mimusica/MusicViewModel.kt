@@ -20,6 +20,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.spotify.protocol.types.PlayerState
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -188,7 +189,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     init {
         Look.load(prefs)
         checkForUpdates(manual = false)
-        loadRecs()
+        loadRecs(force = false)
         spotifyRemote.onState = { st -> viewModelScope.launch { onSpotifyState(st) } }
         // Notificación / pantalla de bloqueo al día
         viewModelScope.launch {
@@ -1131,13 +1132,23 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
 
     // ---------- Recomendados ----------
 
-    fun loadRecs() {
+    private val recsCache by lazy { java.io.File(getApplication<Application>().filesDir, "para_ti.json") }
+
+    /** "Para ti": se muestra lo guardado al instante y solo se rehace cada 3 horas (o al tocar ↻), para no saturar a Spotify. */
+    fun loadRecs() = loadRecs(force = true)
+    fun loadRecs(force: Boolean) {
         if (recsJob?.isActive == true) return
+        if (recs.isEmpty()) runCatching { RecCache.read(recsCache) }.getOrNull()?.let { (at, list) ->
+            recs.addAll(list)
+            if (!force && System.currentTimeMillis() - at < 3 * 3_600_000L) return
+        }
         recsJob = viewModelScope.launch {
             recsLoading = true
             runCatching { recommender.build() }.onSuccess { list ->
-                recs.clear(); recs.addAll(list)
+                if (list.isNotEmpty() || recs.isEmpty()) { recs.clear(); recs.addAll(list) }
                 spotifyNeedsRelogin = recommender.spotifyNeedsRelogin
+                val snapshot = list.toList()
+                launch(Dispatchers.IO) { runCatching { RecCache.write(recsCache, snapshot) } }
             }
             recsLoading = false
         }
@@ -1152,7 +1163,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
                     spotifyLoggedIn = true; spotifyNeedsRelogin = false; libraryNeedsSpotifyRelogin = false
                     if (spWebState == "failed") spWebState = "off"
                     initSpotifyWeb()
-                    message = "Spotify conectado ✔"; loadRecs(); loadLibrary(force = true)
+                    message = "Spotify conectado ✔"; loadRecs(force = true); loadLibrary(force = true)
                 }
                 .onFailure { message = it.message }
         }

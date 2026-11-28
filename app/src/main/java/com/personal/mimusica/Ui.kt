@@ -545,7 +545,7 @@ private fun HomeEmpty(vm: MusicViewModel, onSettings: () -> Unit, top: Dp) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Para ti", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (vm.recsLoading) CircularProgressIndicator(Modifier.size(20.dp), color = Accent, strokeWidth = 2.dp)
-                else IconButton(onClick = vm::loadRecs) { Icon(Icons.Rounded.Refresh, "Actualizar", tint = TextDim) }
+                else IconButton(onClick = { vm.loadRecs(true) }) { Icon(Icons.Rounded.Refresh, "Actualizar", tint = TextDim) }
             }
         }
         if (vm.spotifyNeedsRelogin) item {

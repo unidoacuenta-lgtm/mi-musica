@@ -49,8 +49,29 @@ object Http {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    /** Spotify limita cuántas consultas por segundo acepta: las de lectura van de 2 en 2 (play/pausa no esperan). */
+    private val spotifyReads = kotlinx.coroutines.sync.Semaphore(2)
+
     /** Ejecuta la petición y devuelve el cuerpo (vacío si no hay). Lanza ApiException si falla. */
-    suspend fun call(req: Request): String = withContext(Dispatchers.IO) {
+    suspend fun call(req: Request): String {
+        val throttled = req.url.host == "api.spotify.com" && req.method == "GET"
+        var attempt = 0
+        while (true) {
+            try {
+                return if (throttled) { spotifyReads.acquire(); try { callOnce(req) } finally { spotifyReads.release() } }
+                else callOnce(req)
+            } catch (e: TooManyRequests) {
+                // "Demasiadas consultas": esperamos lo que pide el servicio y reintentamos
+                if (attempt >= 2 || e.waitSec > 10) throw ApiException("Spotify pidió esperar un momento (muchas consultas seguidas). Intenta en ${e.waitSec} s")
+                attempt++
+                kotlinx.coroutines.delay(e.waitSec * 1000L + 300)
+            }
+        }
+    }
+
+    private class TooManyRequests(val waitSec: Int) : IOException("429")
+
+    private suspend fun callOnce(req: Request): String = withContext(Dispatchers.IO) {
         val resp = try {
             client.newCall(req).execute()
         } catch (e: java.net.UnknownHostException) {
@@ -62,6 +83,7 @@ object Http {
         }
         resp.use { r ->
             val body = r.body?.string().orEmpty()
+            if (r.code == 429) throw TooManyRequests((r.header("Retry-After")?.toIntOrNull() ?: 2).coerceAtLeast(1))
             if (!r.isSuccessful) {
                 val msg = runCatching {
                     val j = JSONObject(body)

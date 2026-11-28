@@ -205,7 +205,7 @@ class Recommender(
         if (spTop.isNotEmpty()) spotifyNeedsRelogin = false
 
         val artists = (log.topArtists(5) + spTop.map { it.name })
-            .distinctBy { it.lowercase() }.take(4)
+            .distinctBy { it.lowercase() }.take(3)
         val artistKeys = artists.map { it.lowercase() }.toSet()
 
         fun fresh(list: List<Track>) = list.filter { Merge.key(it) !in played }
@@ -254,7 +254,7 @@ class Recommender(
         // Tus favoritas según Spotify
         val topShortJob = async { if (!sp) emptyList() else runCatching { spotify.topTracks("short_term") }.getOrDefault(emptyList()) }
         val topLongJob = async { if (!sp) emptyList() else runCatching { spotify.topTracks("long_term") }.getOrDefault(emptyList()) }
-        val likesJob = async { if (!sp) emptyList() else runCatching { spotify.likedTracks(250) }.getOrDefault(emptyList()).shuffled().take(20) }
+        val likesJob = async { if (!sp) emptyList() else runCatching { spotify.likedTracks(100) }.getOrDefault(emptyList()).shuffled().take(20) }
 
         // Géneros y estados de ánimo: primero los tuyos, luego otros que cambian cada día
         val day = (System.currentTimeMillis() / 86_400_000).toInt()
@@ -262,8 +262,8 @@ class Recommender(
             if (!sp) return@async emptyList<RecSection>()
             val yours = runCatching { spTop.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
                 .getOrDefault(emptyList()).drop(2).take(2)
-            val rotating = MOODS.shuffled(java.util.Random(day.toLong())).take(5)
-            (yours.map { it.replaceFirstChar { c -> c.titlecase() } to "genre:\"$it\"" } + rotating).take(6).map { (title, q) ->
+            val rotating = MOODS.shuffled(java.util.Random(day.toLong())).take(3)
+            (yours.take(1).map { it.replaceFirstChar { c -> c.titlecase() } to "genre:\"$it\"" } + rotating).take(4).map { (title, q) ->
                 async {
                     val list = runCatching { spotify.search(q) }.getOrDefault(emptyList()).shuffled(java.util.Random(day.toLong()))
                     RecSection("mood-$title", title, "Para hoy", list)
@@ -326,5 +326,34 @@ class Recommender(
             if (s.id in setOf("recent", "sp-recent", "fav-month", "most-played", "likes", "classics", "forgotten")) s
             else s.copy(tracks = s.tracks.filter { seen.add(Merge.key(it)) }.take(15))
         }.filter { it.tracks.size >= 3 }
+    }
+}
+
+/** Guarda "Para ti" en el teléfono para mostrarlo al instante al abrir la app. */
+object RecCache {
+    fun write(file: File, list: List<RecSection>) {
+        val arr = JSONArray()
+        list.forEach { s ->
+            val tracks = JSONArray()
+            s.tracks.forEach { x ->
+                tracks.put(JSONObject().put("s", x.source.name).put("r", x.ref).put("t", x.title).put("a", x.artist)
+                    .put("img", x.artwork ?: "").put("d", x.durationMs).put("id", x.apiId ?: "").put("dl", x.downloadable))
+            }
+            arr.put(JSONObject().put("id", s.id).put("title", s.title).put("sub", s.subtitle ?: "").put("tracks", tracks))
+        }
+        file.writeText(JSONObject().put("at", System.currentTimeMillis()).put("list", arr).toString())
+    }
+
+    fun read(file: File): Pair<Long, List<RecSection>>? {
+        if (!file.exists()) return null
+        val j = JSONObject(file.readText())
+        val list = j.getJSONArray("list").mapObjects { s ->
+            RecSection(s.getString("id"), s.getString("title"), s.optString("sub").ifBlank { null },
+                s.getJSONArray("tracks").mapObjects { t ->
+                    Track(Source.valueOf(t.getString("s")), t.getString("r"), t.optString("t"), t.optString("a"),
+                        t.optString("img").ifBlank { null }, t.optLong("d"), t.optString("id").ifBlank { null }, t.optBoolean("dl"))
+                })
+        }
+        return j.getLong("at") to list
     }
 }
