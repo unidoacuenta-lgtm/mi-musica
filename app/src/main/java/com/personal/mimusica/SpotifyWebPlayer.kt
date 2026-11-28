@@ -32,6 +32,7 @@ class SpotifyWebPlayer(
         fun onSpWebNotReady()
         fun onSpWebError(kind: String, message: String)
         fun onSpWebState(state: JSONObject?)
+        fun onSpWebWidevine(error: String?)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -74,7 +75,7 @@ class SpotifyWebPlayer(
                   getOAuthToken: function (cb) { tokenCb = cb; Android.needToken(); },
                   volume: 1.0
                 });
-                player.addListener('ready', function (e) { Android.ready(e.device_id); });
+                player.addListener('ready', function (e) { window.__ready = true; Android.ready(e.device_id); });
                 player.addListener('not_ready', function () { Android.notReady(); });
                 player.addListener('initialization_error', function (e) { Android.error('init', e.message || ''); });
                 player.addListener('authentication_error', function (e) { Android.error('auth', e.message || ''); });
@@ -89,8 +90,17 @@ class SpotifyWebPlayer(
                     prev: (s.track_window.previous_tracks || []).map(function (p) { return p.uri; })
                   }));
                 });
-                player.connect();
+                player.connect().then(function (ok) { if (!ok) Android.error('init', 'Spotify no aceptó conectar el reproductor'); });
+                setTimeout(function () { if (!window.__ready) Android.error('init', 'el reproductor no terminó de arrancar'); }, 20000);
               };
+              // ¿El teléfono puede descifrar el audio protegido de Spotify? (Widevine)
+              (function () {
+                if (!navigator.requestMediaKeySystemAccess) { Android.widevine('este navegador interno no tiene DRM'); return; }
+                navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{ initDataTypes: ['cenc'], audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }] }])
+                  .then(function (a) { return a.createMediaKeys(); })
+                  .then(function () { Android.widevine(''); })
+                  .catch(function (e) { Android.widevine((e && (e.message || e.name)) || 'no disponible'); });
+              })();
               function act(fn) { if (player) { try { player.activateElement && player.activateElement(); fn(player); } catch (e) {} } }
             </script>
             <script src="https://sdk.scdn.co/spotify-player.js"></script>
@@ -114,6 +124,7 @@ class SpotifyWebPlayer(
                 webView.evaluateJavascript("window.__token(${JSONObject.quote(t)})", null)
             }
         }
+        @JavascriptInterface fun widevine(err: String) { main.post { listener.onSpWebWidevine(err.ifBlank { null }) } }
         @JavascriptInterface fun ready(id: String) { main.post { listener.onSpWebReady(id) } }
         @JavascriptInterface fun notReady() { main.post { listener.onSpWebNotReady() } }
         @JavascriptInterface fun error(kind: String, msg: String) { main.post { listener.onSpWebError(kind, msg) } }

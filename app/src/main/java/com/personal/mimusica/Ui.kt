@@ -2103,8 +2103,12 @@ private fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit, onEq: () -> U
                         },
                         color = if (vm.spWebState == "ready") Color(0xFF7CF0A8) else if (vm.spWebError != null) Color(0xFFFFB4A8) else TextFaint, fontSize = 12.sp,
                     )
+                    Text(
+                        "Widevine (DRM de Spotify): " + when (val w = vm.spWidevine) { null -> "funciona ✔"; else -> w } + " · app ${BuildConfig.VERSION_NAME}",
+                        color = if (vm.spWidevine == null) Color(0xFF7CF0A8) else TextFaint, fontSize = 12.sp,
+                    )
                     if (vm.spotifyLoggedIn) TextButton(onClick = vm::spotifyRelogin) { Text("Volver a iniciar sesión en Spotify", color = Source.SPOTIFY.color) }
-                    Steps("5. Respaldo: autoriza la app de Spotify (se usa solo si el reproductor de arriba no funciona). Spotify te pedirá «Aceptar»:")
+                    Steps("5. Opcional: autoriza la app de Spotify (solo se usa si apagas «Reproducir dentro de Mi Música»). Spotify te pedirá «Aceptar»:")
                     if (vm.spotifyRemoteOk) {
                         Text("✔ Mi Música controla la app de Spotify", color = Color(0xFF7CF0A8))
                     } else {

@@ -592,7 +592,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     private fun playSpotify(t: Track) = viewModelScope.launch {
         busy = true
         spConfirmed = false
-        // 1º reproductor oficial dentro de Mi Música (no abre la app de Spotify)
+        // 1º reproductor oficial dentro de Mi Música (no abre la app de Spotify): al abrir la app tarda unos segundos
+        if (prefs.spotifyInApp) {
+            if (spWebState == "off" || spWebState == "failed") { spWebState = "off"; initSpotifyWeb() }
+            var waited = 0
+            while (spWebState == "loading" && waited < 15000) { kotlinx.coroutines.delay(250); waited += 250 }
+        }
         val dev = spWebDevice
         if (prefs.spotifyInApp && spWebState == "ready" && dev != null) {
             val r = runCatching { spWeb?.activate(); spotify.playOn(dev, t.ref) }
@@ -606,6 +611,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
             }
         }
         spotifyViaWeb = false
+        // Con «Reproducir dentro de Mi Música» activado no se usa la app de Spotify: decimos el motivo
+        if (prefs.spotifyInApp) {
+            message = "Spotify no pudo sonar dentro de Mi Música: " + (spWebError ?: "el reproductor interno no está listo")
+            isPlaying = false; busy = false
+            return@launch
+        }
         val remoteResult = if (prefs.spotifyClientId.isNotBlank()) runCatching { spotifyRemote.play(t.ref) } else null
         if (remoteResult?.isSuccess == true) {
             spotifyViaRemote = true; spotifyRemoteOk = true
@@ -766,22 +777,27 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     override fun onSpWebNotReady() { spWebDevice = null }
     override fun onSpWebError(kind: String, message: String) {
         when (kind) {
-            "playback" -> if (spotifyViaWeb && current?.source == Source.SPOTIFY) this.message = "Spotify: $message"
+            "playback" -> if (spotifyViaWeb && current?.source == Source.SPOTIFY) this.message = "Spotify: $message (segundo ${positionMs / 1000})"
             else -> {
                 spWebDevice = null; spWebState = "failed"
                 spWebError = when (kind) {
                     "auth" -> { spotifyNeedsRelogin = true; "Vuelve a iniciar sesión en Spotify para dar el permiso de reproducir dentro de Mi Música" }
                     "account" -> "Reproducir dentro de Mi Música requiere Spotify Premium"
-                    else -> "Tu teléfono no permite el reproductor de Spotify dentro de la app ($message). Se usa la app de Spotify"
+                    else -> "El reproductor de Spotify dentro de la app no arrancó ($message)" + (spWidevine?.let { " · Widevine: $it" } ?: "")
                 }
             }
         }
     }
+    /** null = funciona; texto = por qué no hay DRM (Widevine) en el teléfono */
+    var spWidevine by mutableStateOf<String?>("revisando…")
+    override fun onSpWebWidevine(error: String?) { spWidevine = error; if (error != null && spWebError == null) spWebError = "Este teléfono no tiene Widevine para Spotify ($error)" }
+
     override fun onSpWebState(state: org.json.JSONObject?) {
         val t = current ?: return
         if (state == null || t.source != Source.SPOTIFY || !spotifyViaWeb) return
         val uri = state.optString("uri"); val linked = state.optString("linked")
-        val ours = uri == t.ref || linked == t.ref
+        val id = t.ref.substringAfterLast(':')
+        val ours = uri == t.ref || linked == t.ref || uri.endsWith(":$id") || linked.endsWith(":$id") || (!spConfirmed && !state.optBoolean("paused"))
         val nearEnd = durationMs > 0 && positionMs >= durationMs - 4000
         if (!ours) { if (spConfirmed && nearEnd) { spConfirmed = false; onTrackEnded() }; return }
         val paused = state.optBoolean("paused"); val pos = state.optLong("position")
