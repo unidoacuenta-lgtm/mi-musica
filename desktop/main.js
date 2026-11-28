@@ -70,6 +70,29 @@ ipcMain.on('version', (e) => { e.returnValue = app.getVersion(); });
 ipcMain.handle('open-external', (_e, url) => openExternal(url));
 ipcMain.handle('open-spotify', () => shell.openExternal('spotify:').catch(() => {}));
 ipcMain.handle('focus', () => { if (win) { win.show(); win.focus(); } });
+// Inicio de sesión (Spotify) en una ventanita aparte: si algo falla, se cierra y la app sigue normal
+let authWin = null;
+ipcMain.handle('open-auth', (_e, url) => {
+  if (authWin && !authWin.isDestroyed()) authWin.close();
+  authWin = new BrowserWindow({
+    parent: win, width: 520, height: 760, title: 'Iniciar sesión', autoHideMenuBar: true, backgroundColor: '#121212',
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  const back = `http://127.0.0.1:${PORT}/callback`;
+  const onNav = (e, u) => {
+    if (u.startsWith(back)) {           // Spotify nos devuelve el código → lo procesa la ventana principal
+      e.preventDefault();
+      authWin.close();
+      win.loadURL(u);
+      win.focus();
+    }
+  };
+  authWin.webContents.on('will-redirect', onNav);
+  authWin.webContents.on('will-navigate', onNav);
+  authWin.webContents.setWindowOpenHandler(({ url: u }) => { openExternal(u); return { action: 'deny' }; });
+  authWin.on('closed', () => { authWin = null; });
+  authWin.loadURL(url);
+});
 // Peticiones a Spotify/YouTube/SoundCloud/letras desde aquí (sin las limitaciones de un navegador)
 ipcMain.handle('fetch', async (_e, { url, method, headers, body }) => {
   try {

@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('mimusica', {
   fetch: (url, opts) => ipcRenderer.invoke('fetch', { url, ...(opts || {}) }),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   openSpotify: () => ipcRenderer.invoke('open-spotify'),
+  openAuth: (url) => ipcRenderer.invoke('open-auth', url),
   focus: () => ipcRenderer.invoke('focus'),
   checkUpdates: () => ipcRenderer.invoke('check-updates'),
   installUpdate: () => ipcRenderer.invoke('install-update'),

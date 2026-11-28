@@ -46,10 +46,11 @@ export const spotify = {
     const verifier = b64url(bytes);
     prefs.set('spVerifier', verifier);
     const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-    location.href = 'https://accounts.spotify.com/authorize?' + qs({
+    const url = 'https://accounts.spotify.com/authorize?' + qs({
       client_id: this.clientId, response_type: 'code', redirect_uri: this.redirectUri(),
-      code_challenge_method: 'S256', code_challenge: challenge, scope: SP_SCOPES,
+      code_challenge_method: 'S256', code_challenge: challenge, scope: SP_SCOPES, show_dialog: 'true',
     });
+    if (desk?.openAuth) desk.openAuth(url); else location.href = url;
   },
 
   /** Llamado al volver de Spotify (…/callback?code=…) */

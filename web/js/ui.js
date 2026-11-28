@@ -247,7 +247,7 @@ function viewSettings() {
       ${link('Descargar Spotify para PC', 'https://www.spotify.com/download/', '#1DB954')}
       <div class="steps">${step('1. Abre tu app en Spotify for Developers (la misma del teléfono) → Settings → Edit.')}</div>
       ${link('Abrir Spotify for Developers', 'https://developer.spotify.com/dashboard', '#1DB954')}
-      <div class="steps">${step('2. En «Redirect URIs» agrega también esta dirección (clic para copiar) y guarda:')}</div>
+      <div class="steps">${step('2. En «Redirect URIs» escribe esta dirección (clic para copiar), toca <b>Add</b> y luego <b>Save</b>. Déjala junto a la del teléfono, no la borres:')}</div>
       ${copy(sp.redirectUri())}
       <div class="steps">${step('3. Pega el mismo Client ID que usas en el teléfono:')}</div>
       <div class="field"><input type="text" data-pref="spClient" value="${esc(sp.clientId)}" placeholder="Client ID"><button class="btn" data-act="paste" data-target="spClient">Pegar</button></div>
