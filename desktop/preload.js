@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('mimusica', {
   hostname: ipcRenderer.sendSync('hostname'),
   version: ipcRenderer.sendSync('version'),
+  vmp: ipcRenderer.sendSync('vmp'),
   fetch: (url, opts) => ipcRenderer.invoke('fetch', { url, ...(opts || {}) }),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   openSpotify: () => ipcRenderer.invoke('open-spotify'),

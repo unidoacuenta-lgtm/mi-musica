@@ -7,7 +7,7 @@ let sc = null, scFrame = null, scLastProgress = 0;
 let spPoll = null, spBase = 0, spStamp = 0, spLastPos = 0, spLastDur = 0;
 let errorStreak = 0, unshuffled = null, autoplayJob = null;
 // Reproductor oficial de Spotify DENTRO de Mi Música (no abre la app de Spotify)
-let sdk = null, sdkDevice = null, sdkState = 'off', viaSdk = false, sdkConfirmed = false;
+let sdk = null, sdkDevice = null, sdkState = 'off', viaSdk = false, sdkConfirmed = false, sdkWatch = null, sdkRejected = false;
 
 const loadScript = (src) => new Promise((ok, fail) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = fail; document.head.appendChild(s); });
 
@@ -263,7 +263,7 @@ export function initSpotifySdk() {
     sdk.addListener('initialization_error', ({ message }) => fail('Este equipo no puede reproducir Spotify dentro de la app (' + message + '). Se usará la app de Spotify'));
     sdk.addListener('authentication_error', () => fail('Vuelve a iniciar sesión en Spotify (Ajustes) para dar el permiso de reproducir dentro de Mi Música', true));
     sdk.addListener('account_error', () => fail('Reproducir dentro de Mi Música requiere Spotify Premium'));
-    sdk.addListener('playback_error', ({ message }) => { if (viaSdk) toast('Spotify: ' + message); });
+    sdk.addListener('playback_error', ({ message }) => { if (viaSdk) sdkFallback(message); });
     sdk.addListener('player_state_changed', onSdkState);
     sdk.connect();
   };
@@ -274,12 +274,15 @@ export function initSpotifySdk() {
 async function playSpotify(t) {
   set({ busy: true });
   sdkConfirmed = false;
-  if (sdkState === 'ready' && sdkDevice) {
+  if (sdkState === 'ready' && sdkDevice && !sdkRejected) {
     try {
       sdk.activateElement?.();
       await spotify.playOn(sdkDevice, t.ref);
       viaSdk = true; errorStreak = 0; spBase = 0; spStamp = performance.now();
       set({ playing: true, busy: false });
+      // Si en 8 s no empezó a sonar dentro de la app, pasamos a la app de Spotify
+      clearTimeout(sdkWatch);
+      sdkWatch = setTimeout(() => { if (viaSdk && current()?.ref === t.ref && !sdkConfirmed) sdkFallback('no empezó a sonar'); }, 8000);
       return;
     } catch (e) { console.warn('SDK', e); }
   }
@@ -291,6 +294,17 @@ async function playSpotify(t) {
     startSpotifyPoll();
   } catch (e) { toast(e.message); }
   set({ busy: false });
+}
+
+/** Spotify rechazó el reproductor interno: seguimos con la app de Spotify sin cortar la música. */
+function sdkFallback(why) {
+  clearTimeout(sdkWatch);
+  const t = current();
+  sdkRejected = true; viaSdk = false;
+  set({ spotifySdkError: `Spotify no dejó sonar dentro de la app (${why}). Falta la firma de castLabs (Ajustes → Spotify). Mientras tanto se usa la app de Spotify` });
+  toast('Spotify no dejó sonar dentro de la app; usando la app de Spotify');
+  try { sdk?.pause(); } catch {}
+  if (t?.source === 'SPOTIFY') playSpotify(t);
 }
 
 function onSdkState(st) {

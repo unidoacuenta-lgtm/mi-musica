@@ -59,6 +59,7 @@
     "electronVersion": "45.2.1+wvcus",
     "electronDownload": {
       "mirror": "https://github.com/castlabs/electron-releases/releases/download/"
-    }
+    },
+    "afterPack": "evs-sign.js"
   }
 }

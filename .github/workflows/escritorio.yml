@@ -36,6 +36,17 @@ jobs:
       - name: Versión
         run: echo "PC_VERSION=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
 
+      # Firma de castLabs (opcional): con los secretos EVS_ACCOUNT y EVS_PASSWORD
+      - name: Firma VMP (castLabs)
+        env:
+          EVS_ACCOUNT: ${{ secrets.EVS_ACCOUNT }}
+          EVS_PASSWORD: ${{ secrets.EVS_PASSWORD }}
+        run: |
+          if [ -z "$EVS_ACCOUNT" ] || [ -z "$EVS_PASSWORD" ]; then echo "Sin credenciales de castLabs: se compila sin firma VMP"; exit 0; fi
+          python -m pip install --upgrade castlabs-evs
+          python -m castlabs_evs.account -n reauth -A "$EVS_ACCOUNT" -P "$EVS_PASSWORD"
+          echo "EVS_SIGN=1" >> "$GITHUB_ENV"
+
       - name: Compilar instalador
         working-directory: desktop
         env:

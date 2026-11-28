@@ -257,6 +257,7 @@ function viewSettings() {
       <p>${state.spotifySdk === 'ready' ? '<span class="ok">✔ Spotify suena dentro de Mi Música</span>'
         : state.spotifySdk === 'loading' ? 'Preparando el reproductor de Spotify…'
         : state.spotifySdkError ? '⚠ ' + esc(state.spotifySdkError) : prefs.get('spInApp', true) ? 'Inicia sesión para activarlo' : 'Se usa la app de Spotify de la PC'}</p>
+      <p>Versión del motor: ${desk?.vmp ? '<span class="ok">firmada ✔</span>' : 'sin firma de castLabs (Spotify puede rechazar el reproductor interno)'}</p>
     </div>
     <div class="glass card sc"><h3>${dot('YOUTUBE')} YouTube</h3><p>Pega la misma clave de API que usas en el teléfono (Google Cloud).</p>
       ${link('Abrir credenciales de Google Cloud', 'https://console.cloud.google.com/apis/credentials', '#FF0033')}

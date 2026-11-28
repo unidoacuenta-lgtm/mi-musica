@@ -69,6 +69,7 @@ function openExternal(url) {
 // ---------- puente con la interfaz ----------
 ipcMain.on('hostname', (e) => { e.returnValue = os.hostname(); });
 ipcMain.on('version', (e) => { e.returnValue = app.getVersion(); });
+ipcMain.on('vmp', (e) => { e.returnValue = fs.existsSync(path.join(process.resourcesPath || '', 'vmp-signed.txt')); });
 ipcMain.handle('open-external', (_e, url) => openExternal(url));
 ipcMain.handle('open-spotify', () => shell.openExternal('spotify:').catch(() => {}));
 ipcMain.handle('focus', () => { if (win) { win.show(); win.focus(); } });
