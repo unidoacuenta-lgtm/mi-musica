@@ -69,6 +69,12 @@ function openExternal(url) {
 // ---------- puente con la interfaz ----------
 ipcMain.on('hostname', (e) => { e.returnValue = os.hostname(); });
 ipcMain.on('version', (e) => { e.returnValue = app.getVersion(); });
+// Discord: "Escuchando Mi Música" en tu perfil
+const discord = require('./discord');
+ipcMain.on('discord-config', (_e, id) => discord.configure(id));
+ipcMain.on('discord-update', (_e, t) => discord.update(t));
+ipcMain.on('discord-status', (e) => { e.returnValue = discord.status(); });
+discord.onStatus((st) => { if (win && !win.isDestroyed()) win.webContents.send('discord-status', st); });
 let wvError = null;
 ipcMain.on('wv', (e) => { let st = null; try { st = components ? components.status() : null; } catch {} e.returnValue = { error: wvError, status: st }; });
 ipcMain.on('vmp', (e) => { e.returnValue = fs.existsSync(path.join(process.resourcesPath || '', 'vmp-signed.txt')); });

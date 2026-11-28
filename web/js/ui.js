@@ -2,6 +2,7 @@
 import { state, set, subscribe, current, prefs, esc, fmt, toast, SOURCES, SOURCE_ORDER, interleave, myPlaylists, LIKES } from './store.js';
 import { spotify, youtube, soundcloud } from './services.js';
 import * as P from './player.js';
+import * as D from './discord.js';
 import * as C from './controller.js';
 import { look, saveLook, resetLook, applyLook, GRADIENTS, SWATCHES, EFFECTS, setPhotoFile, setPhotoUrl, hsvToHex, hexA } from './look.js';
 
@@ -279,6 +280,17 @@ function viewSettings() {
       <p>Versión del motor: ${desk?.vmp ? '<span class="ok">firmada ✔</span>' : 'sin firma de castLabs (Spotify puede rechazar el reproductor interno)'}${desk?.version ? ` · app ${esc(desk.version)}` : ''}</p>
       <p>Widevine (DRM de Spotify): ${widevine === null ? 'revisando…' : widevine === true ? '<span class="ok">funciona ✔</span>' : '⚠ ' + esc(widevine)}</p>
     </div>
+    ${D.discordAvailable ? `<div class="glass card sc"><h3><span class="dot" style="background:#5865F2"></span> Discord</h3>
+      <p>Muestra en tu perfil de Discord lo que suena: «Escuchando Mi Música» con la canción, el artista, la portada y el tiempo. Necesitas la app de Discord abierta en esta PC.</p>
+      <div class="steps">${step('1. Entra a Discord Developers → <b>New Application</b> → ponle de nombre <b>Mi Música</b> (es lo que verán tus amigos) → <b>Create</b>.')}</div>
+      ${link('Abrir Discord Developers', 'https://discord.com/developers/applications', '#5865F2')}
+      <div class="steps">${step('2. Copia el <b>Application ID</b> (en «General Information») y pégalo aquí:')}</div>
+      <div class="field"><input type="text" data-pref="discordId" value="${esc(prefs.get('discordId', ''))}" placeholder="Application ID"><button class="btn" data-act="paste" data-target="discordId">Pegar</button></div>
+      <div class="trow"><div>Mostrar lo que escucho en Discord</div>
+        <button class="toggle ${prefs.get('discordOn', false) ? 'on' : ''}" data-act="dc-toggle"></button></div>
+      <p>${!prefs.get('discordOn', false) ? 'Apagado' : !prefs.get('discordId', '') ? 'Pega el Application ID' : D.discordStatus === 'ok' ? '<span class="ok">✔ Conectado con Discord</span>'
+        : D.discordStatus.startsWith('error') ? '⚠ ' + esc(D.discordStatus.slice(7) || 'Discord rechazó la conexión') : 'Buscando la app de Discord… (ábrela en esta PC)'}</p>
+    </div>` : ''}
     <div class="glass card sc"><h3>${dot('YOUTUBE')} YouTube</h3><p>Pega la misma clave de API que usas en el teléfono (Google Cloud).</p>
       ${link('Abrir credenciales de Google Cloud', 'https://console.cloud.google.com/apis/credentials', '#FF0033')}
       <div class="field"><input type="password" data-pref="ytKey" value="${esc(youtube.key)}" placeholder="Clave de API"><button class="btn" data-act="paste" data-target="ytKey">Pegar</button></div>
@@ -524,6 +536,7 @@ const actions = {
   'sheet-close': () => closeSheet(),
   'modal-close': (el, e) => { if (e.target.closest('[data-stop]') && !e.target.closest('[data-act="modal-close"]:not(.modal-bg)')) return; $('#modal-root').innerHTML = ''; set({ addToPlaylist: null }); },
   'sp-login': () => C.spotifyLogin(),
+  'dc-toggle': (el) => { const on = !prefs.get('discordOn', false); D.setDiscordOn(on); el.classList.toggle('on', on); settingsVersion++; set({}); },
   'sc-open': (el) => C.openSoundCloud(el.dataset.q || ''),
   'sp-inapp': (el) => { const on = !prefs.get('spInApp', true); prefs.set('spInApp', on); el.classList.toggle('on', on); if (on) P.initSpotifySdk(); settingsVersion++; set({}); }, 'sp-logout': () => { C.spotifyLogout(); settingsVersion++; set({}); },
   ext: (el) => { closeMenu(); openExt(el.dataset.url); },
@@ -551,6 +564,7 @@ function openNP() { set({ npOpen: true }); P.loadLyrics(); }
 // ======================= INICIO DE LA INTERFAZ =======================
 
 export function initUI() {
+  D.initDiscord(() => { settingsVersion++; set({}); });
   region($('#nav'), () => [state.view, state.queue.length, state.playlists], renderNav);
   region($('#filter-slot'), () => [state.view, state.results, state.filter], renderFilter);
   region($('#suggest'), () => [state.suggestions, state.lastSearched, sgFocus], renderSuggest);
@@ -600,6 +614,7 @@ export function initUI() {
     if (el.id === 'vol') { P.setVolume(+el.value); return; }
     if (el.dataset.pref) {
       if (el.dataset.pref === 'spClient') spotify.clientId = el.value; else if (el.dataset.pref === 'ytKey') youtube.key = el.value;
+      else if (el.dataset.pref === 'discordId') { D.setDiscordId(el.value); }
       else if (el.dataset.pref === 'scClient') soundcloud.clientId = el.value; else if (el.dataset.pref === 'scSecret') soundcloud.secret = el.value;
       return;
     }

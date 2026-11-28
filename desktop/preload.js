@@ -11,6 +11,12 @@ contextBridge.exposeInMainWorld('mimusica', {
   openSpotify: () => ipcRenderer.invoke('open-spotify'),
   openAuth: (url) => ipcRenderer.invoke('open-auth', url),
   openSoundCloud: (url) => ipcRenderer.invoke('open-soundcloud', url),
+  discord: {
+    configure: (id) => ipcRenderer.send('discord-config', id),
+    update: (t) => ipcRenderer.send('discord-update', t),
+    status: () => ipcRenderer.sendSync('discord-status'),
+    onStatus: (cb) => ipcRenderer.on('discord-status', (_e, s) => cb(s)),
+  },
   onSoundCloudPick: (cb) => ipcRenderer.on('sc-pick', (_e, p) => cb(p)),
   focus: () => ipcRenderer.invoke('focus'),
   checkUpdates: () => ipcRenderer.invoke('check-updates'),
