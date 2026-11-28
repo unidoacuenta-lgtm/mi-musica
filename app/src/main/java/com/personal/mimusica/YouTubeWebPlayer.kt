@@ -14,6 +14,11 @@ import org.json.JSONObject
 
 /** WebView que sigue sonando cuando la app pasa a segundo plano o se apaga la pantalla. */
 class BackgroundWebView(context: Context) : WebView(context) {
+    /** true = la vista no recibe toques (pasan a lo que está detrás); los controles son los de Mi Música */
+    var passTouches = false
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean = if (passTouches) false else super.dispatchTouchEvent(event)
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean = if (passTouches) false else super.onTouchEvent(event)
+
     override fun onWindowVisibilityChanged(visibility: Int) {
         if (visibility == View.GONE || visibility == View.INVISIBLE) return
         super.onWindowVisibilityChanged(visibility)
@@ -45,6 +50,8 @@ class YouTubeWebPlayer(context: Context, private val listener: Listener) {
         private set
 
     val webView: WebView = BackgroundWebView(context).apply {
+        passTouches = true
+        isClickable = false; isLongClickable = false; isFocusable = false; isHapticFeedbackEnabled = false
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -73,22 +80,25 @@ class YouTubeWebPlayer(context: Context, private val listener: Listener) {
               html,body{margin:0;height:100%;background:transparent;overflow:hidden}
               #wrap{position:absolute;top:0;left:0;right:0;bottom:0;border-radius:18px;overflow:hidden;background:#000}
               #p{width:100%;height:100%}
+              #shield{position:absolute;top:0;left:0;right:0;bottom:0;z-index:9;background:transparent}
             </style>
-            </head><body><div id="wrap"><div id="p"></div></div>
+            </head><body><div id="wrap"><div id="p"></div><div id="shield"></div></div>
             <script>
               var player = null, pending = null, lastSent = -1;
               function onYouTubeIframeAPIReady() {
                 player = new YT.Player('p', {
                   width: '100%', height: '100%',
-                  playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3, fs: 0,
+                  playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3, fs: 0, cc_load_policy: 0,
                                 disablekb: 1, enablejsapi: 1, origin: ${JSONObject.quote(origin)} },
                   events: {
                     onReady: function () {
+                      try { player.unloadModule('captions'); player.unloadModule('cc'); } catch (e) {}
                       Android.ready();
                       if (pending) { player.loadVideoById(pending); pending = null; }
                     },
                     onStateChange: function (e) {
                       Android.state(e.data);
+                      if (e.data === 1) { try { player.unloadModule('captions'); player.unloadModule('cc'); } catch (x) {} }
                       if (e.data === 1) Android.duration(player.getDuration() || 0);
                     },
                     onError: function (e) { Android.error(e.data); }

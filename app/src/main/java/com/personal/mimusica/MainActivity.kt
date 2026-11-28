@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
         val root = findViewById<FrameLayout>(android.R.id.content)
         val yt = ytPlayer.webView
         yt.outlineProvider = null                    // sin sombra
-        yt.setOnTouchListener { _, _ -> true }       // los controles son los de Mi Música
+        // Los toques no llegan al video (YouTube los usaría para retroceder o abrir su menú); los controles son los de Mi Música
         root.addView(yt, 0, FrameLayout.LayoutParams(dp(200), dp(113)))
         lifecycleScope.launch {
             snapshotFlow { vm.videoSlot.bounds }.collect { placeVideo(it) }

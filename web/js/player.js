@@ -18,7 +18,7 @@ export function initPlayers() {
   window.onYouTubeIframeAPIReady = () => {
     yt = new YT.Player('yt-player', {
       width: '100%', height: '100%',
-      playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3, fs: 0, disablekb: 1, origin: location.origin },
+      playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3, fs: 0, cc_load_policy: 0, disablekb: 1, origin: location.origin },
       events: {
         onReady: () => { ytReady = true; yt.setVolume(state.volume); if (ytPending) { yt.loadVideoById(ytPending); ytPending = null; } },
         onStateChange: (e) => onYtState(e.data),
