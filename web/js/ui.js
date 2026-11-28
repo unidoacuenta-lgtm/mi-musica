@@ -261,7 +261,7 @@ function viewSettings() {
   const copy = (text) => `<div class="copy" data-act="copy" data-text="${esc(text)}"><span>${esc(text)}</span><span>⧉</span></div>`;
   return `<h1 class="page">Ajustes</h1><div class="page-sub">Las claves se guardan solo en esta PC</div>
   <div class="settings">
-    <div class="glass card sc"><h3>${dot('SPOTIFY')} Spotify</h3><p>Requiere Spotify Premium. Spotify suena <b>dentro de Mi Música</b>, sin abrir la app de Spotify. Solo si tu PC no lo permite, se usa la app de Spotify de escritorio como respaldo.</p>
+    <div class="glass card sc"><h3>${dot('SPOTIFY')} Spotify</h3><p>Requiere Spotify Premium. Spotify suena <b>dentro de Mi Música</b>, sin abrir la app de Spotify. Si apagas «Reproducir dentro de Mi Música», se usa la app de Spotify de la PC.</p>
       <div class="steps">${step('1. Abre tu app en Spotify for Developers (la misma del teléfono) → Settings → Edit.')}</div>
       ${link('Abrir Spotify for Developers', 'https://developer.spotify.com/dashboard', '#1DB954')}
       <div class="steps">${step('2. En «Redirect URIs» escribe esta dirección (clic para copiar), toca <b>Add</b> y luego <b>Save</b>. Déjala junto a la del teléfono, no la borres:')}</div>
