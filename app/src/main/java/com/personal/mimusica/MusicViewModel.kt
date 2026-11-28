@@ -148,6 +148,10 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     /** Canción para la que se abrió "Añadir a playlist" (null = cerrado). */
     var addToPlaylistTrack by mutableStateOf<Track?>(null)
 
+    /** Buscador de SoundCloud dentro de la app (null = cerrado; texto = búsqueda). */
+    var scBrowse by mutableStateOf<String?>(null)
+    fun openSoundCloud(q: String?) { scBrowse = q?.trim().orEmpty() }
+
     // Reproductores incrustados (los crea la Activity)
     var scPlayer: SoundCloudPlayer? = null
     /** Reproductor oficial de Spotify dentro de la app (lo crea la Activity). */
@@ -205,29 +209,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         searching = true; searchedOnce = true; filter = null
         library.search(text).takeIf { it.isNotEmpty() }?.let { results[Source.LOCAL] = it }
         searchJob = viewModelScope.launch {
-            val jobs = Source.entries.filter { it != Source.LOCAL }.map { src ->
+            // Cada plataforma busca por su cuenta; las que no están listas (sin clave/sesión) no muestran aviso
+            val jobs = providers.values.filter { it.source != Source.LOCAL && it.searchUnavailableReason == null }.map { p ->
                 async {
-                    val notReady = when (src) {
-                        Source.SPOTIFY -> when {
-                            !spotify.isConfigured -> "Agrega tu Client ID de Spotify en Ajustes"
-                            !spotify.isLoggedIn -> "Inicia sesión en Spotify en Ajustes"
-                            else -> null
-                        }
-                        Source.YOUTUBE -> if (!youtube.isConfigured) "Agrega tu clave de YouTube en Ajustes" else null
-                        Source.SOUNDCLOUD -> if (!soundcloud.isConfigured)
-                            "Sin claves de SoundCloud: pega un enlace de SoundCloud en la barra para reproducirlo" else null
-                        Source.LOCAL -> null
-                    }
-                    if (notReady != null) return@async // sin configurar: no se muestra aviso en los resultados
-                    runCatching {
-                        when (src) {
-                            Source.SPOTIFY -> spotify.search(text)
-                            Source.YOUTUBE -> youtube.search(text)
-                            Source.SOUNDCLOUD -> soundcloud.search(text)
-                            Source.LOCAL -> emptyList()
-                        }
-                    }.onSuccess { results[src] = it }
-                        .onFailure { errors[src] = it.message ?: "Error" }
+                    runCatching { p.search(text) }
+                        .onSuccess { results[p.source] = it }
+                        .onFailure { errors[p.source] = it.message ?: "Error" }
                 }
             }
             jobs.forEach { it.await() }
@@ -283,22 +270,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         val host = uri.host.orEmpty().removePrefix("www.").removePrefix("m.")
         viewModelScope.launch {
             runCatching {
-                when {
-                    host == "open.spotify.com" -> {
-                        val id = Regex("track/([A-Za-z0-9]+)").find(uri.path.orEmpty())?.groupValues?.get(1)
-                            ?: throw ApiException("Solo se pueden abrir canciones de Spotify (no álbumes ni playlists)")
-                        spotify.track(id)
-                    }
-                    host == "youtu.be" -> youtube.fromId(uri.lastPathSegment.orEmpty())
-                    host.endsWith("youtube.com") -> {
-                        val id = uri.getQueryParameter("v")
-                            ?: Regex("/(shorts|embed|live)/([\\w-]{6,})").find(uri.path.orEmpty())?.groupValues?.get(2)
-                            ?: throw ApiException("No encontré el video en ese enlace")
-                        youtube.fromId(id)
-                    }
-                    host.endsWith("soundcloud.com") -> soundcloud.fromUrl(link)
-                    else -> throw ApiException("Ese enlace no es de Spotify, YouTube ni SoundCloud")
-                }
+                val p = providers.values.firstOrNull { it.handlesLink(host) }
+                    ?: throw ApiException("Ese enlace no es de Spotify, YouTube ni SoundCloud")
+                p.getMetadata(link)
             }.onSuccess { t -> if (t != null) playNow(t) }
                 .onFailure { message = it.message }
         }
@@ -478,35 +452,47 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         prefetchAutoplay()
         if (prev != null && prev.source != t.source) stopSource(prev.source)
         spotifyPoll?.cancel(); spotifyTicker?.cancel()
-        when (t.source) {
-            Source.SPOTIFY -> playSpotify(t)
-            Source.YOUTUBE -> {
-                ytPlayer?.load(t.ref)
-                ytWatchdog?.cancel()
-                ytWatchdog = viewModelScope.launch {
-                    delay(15_000)
-                    if (current?.ref == t.ref && !isPlaying && positionMs == 0L) {
-                        val yp = ytPlayer
-                        message = when {
-                            yp == null -> "El reproductor de YouTube no está disponible"
-                            !yp.ready -> "El reproductor de YouTube no cargó" +
-                                (yp.lastConsoleError?.let { " ($it)" } ?: ". Revisa tu conexión") + ". Reintentando…"
-                            else -> "YouTube no empezó a reproducir. Toca ▶ o prueba otro resultado"
-                        }
-                        if (yp != null && !yp.ready) { yp.reload(); yp.load(t.ref) }
-                    }
-                }
-            }
-            Source.SOUNDCLOUD -> scPlayer?.load(t.ref)
-            Source.LOCAL -> playLocal(t)
-        }
+        providers.getValue(t.source).play(t)
     }
 
     fun togglePlay() {
         val t = current ?: return
-        val play = !isPlaying
-        when (t.source) {
-            Source.SPOTIFY -> viewModelScope.launch {
+        val p = providers.getValue(t.source)
+        if (isPlaying) p.pause() else p.resume()
+    }
+
+    fun seek(ms: Long) {
+        val t = current ?: return
+        positionMs = ms
+        providers.getValue(t.source).seek(ms)
+    }
+
+    private fun stopSource(s: Source) = providers.getValue(s).stop()
+
+    private fun stopAll() { current?.let { stopSource(it.source) } }
+
+    // ======================= PROVEEDORES (uno por plataforma) =======================
+
+    /** Spotify: Web API para buscar; suena con el reproductor oficial (dentro de la app / App Remote / Connect). */
+    private inner class SpotifyProvider : MusicProvider {
+        override val source = Source.SPOTIFY
+        override val searchUnavailableReason get() = when {
+            !spotify.isConfigured -> "Agrega tu Client ID de Spotify en Ajustes"
+            !spotify.isLoggedIn -> "Inicia sesión en Spotify en Ajustes"
+            else -> null
+        }
+        override suspend fun search(query: String) = spotify.search(query)
+        override fun handlesLink(host: String) = host == "open.spotify.com"
+        override suspend fun getMetadata(url: String): Track? {
+            val id = Regex("track/([A-Za-z0-9]+)").find(Uri.parse(url).path.orEmpty())?.groupValues?.get(1)
+                ?: throw ApiException("Solo se pueden abrir canciones de Spotify (no álbumes ni playlists)")
+            return spotify.track(id)
+        }
+        override fun play(track: Track) { playSpotify(track) }
+        override fun pause() = control(false)
+        override fun resume() = control(true)
+        private fun control(play: Boolean) {
+            viewModelScope.launch {
                 runCatching {
                     if (spotifyViaWeb) { if (play) spWeb?.resume() else spWeb?.pause() }
                     else if (spotifyViaRemote) { if (play) spotifyRemote.resume() else spotifyRemote.pause() }
@@ -516,40 +502,86 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
                     if (!spotifyViaRemote && !spotifyViaWeb && play) startSpotifyPoll()
                 }.onFailure { message = if (spotifyViaRemote) spotifyRemote.explain(it) else it.message }
             }
-            Source.YOUTUBE -> ytPlayer?.let { if (play) it.play() else it.pause() }
-            Source.SOUNDCLOUD -> scPlayer?.let { if (play) it.resume() else it.pause() }
-            Source.LOCAL -> localPlayer?.let { if (play) it.start() else it.pause(); isPlaying = play }
         }
-    }
-
-    fun seek(ms: Long) {
-        val t = current ?: return
-        positionMs = ms
-        when (t.source) {
-            Source.SPOTIFY -> viewModelScope.launch {
+        override fun seek(ms: Long) {
+            viewModelScope.launch {
                 runCatching { if (spotifyViaWeb) spWeb?.seek(ms) else if (spotifyViaRemote) spotifyRemote.seek(ms) else spotify.seek(ms) }
                 spBase = ms; spStamp = SystemClock.elapsedRealtime()
             }
-            Source.YOUTUBE -> ytPlayer?.seek(ms)
-            Source.SOUNDCLOUD -> scPlayer?.seek(ms)
-            Source.LOCAL -> localPlayer?.seekTo(ms.toInt())
+        }
+        override fun stop() {
+            spotifyPoll?.cancel(); spotifyTicker?.cancel()
+            if (spotifyViaWeb) spWeb?.pause()
+            else viewModelScope.launch { runCatching { if (spotifyViaRemote) spotifyRemote.pause() else spotify.pause() } }
         }
     }
 
-    private fun stopSource(s: Source) {
-        when (s) {
-            Source.SPOTIFY -> {
-                spotifyPoll?.cancel(); spotifyTicker?.cancel()
-                if (spotifyViaWeb) spWeb?.pause()
-                else viewModelScope.launch { runCatching { if (spotifyViaRemote) spotifyRemote.pause() else spotify.pause() } }
+    /** YouTube: Data API para buscar; suena con el reproductor oficial IFrame (WebView). */
+    private inner class YouTubeProvider : MusicProvider {
+        override val source = Source.YOUTUBE
+        override val searchUnavailableReason get() = if (!youtube.isConfigured) "Agrega tu clave de YouTube en Ajustes" else null
+        override suspend fun search(query: String) = youtube.search(query)
+        override fun handlesLink(host: String) = host == "youtu.be" || host.endsWith("youtube.com")
+        override suspend fun getMetadata(url: String): Track {
+            val uri = Uri.parse(url)
+            val id = if (uri.host.orEmpty().endsWith("youtu.be")) uri.lastPathSegment
+                else uri.getQueryParameter("v") ?: Regex("/(shorts|embed|live)/([\\w-]{6,})").find(uri.path.orEmpty())?.groupValues?.get(2)
+            return youtube.fromId(id ?: throw ApiException("No encontré el video en ese enlace"))
+        }
+        override fun play(track: Track) {
+            ytPlayer?.load(track.ref)
+            ytWatchdog?.cancel()
+            ytWatchdog = viewModelScope.launch {
+                delay(15_000)
+                if (current?.ref == track.ref && !isPlaying && positionMs == 0L) {
+                    val yp = ytPlayer
+                    message = when {
+                        yp == null -> "El reproductor de YouTube no está disponible"
+                        !yp.ready -> "El reproductor de YouTube no cargó" +
+                            (yp.lastConsoleError?.let { " ($it)" } ?: ". Revisa tu conexión") + ". Reintentando…"
+                        else -> "YouTube no empezó a reproducir. Toca ▶ o prueba otro resultado"
+                    }
+                    if (yp != null && !yp.ready) { yp.reload(); yp.load(track.ref) }
+                }
             }
-            Source.YOUTUBE -> { ytWatchdog?.cancel(); ytPlayer?.pause() }
-            Source.SOUNDCLOUD -> scPlayer?.stop()
-            Source.LOCAL -> { localPoll?.cancel(); localPlayer?.release(); localPlayer = null }
         }
+        override fun pause() { ytPlayer?.pause() }
+        override fun resume() { ytPlayer?.play() }
+        override fun seek(ms: Long) { ytPlayer?.seek(ms) }
+        override fun stop() { ytWatchdog?.cancel(); ytPlayer?.pause() }
     }
 
-    private fun stopAll() { current?.let { stopSource(it.source) } }
+    /** SoundCloud: reproductor oficial (Widget API) por URL pública, sin claves. Se busca dentro de SoundCloud. */
+    private inner class SoundCloudProvider : MusicProvider {
+        override val source = Source.SOUNDCLOUD
+        override val searchUnavailableReason get() = if (!soundcloud.isConfigured) "Busca dentro de SoundCloud desde los resultados" else null
+        override suspend fun search(query: String) = soundcloud.search(query)
+        override fun handlesLink(host: String) = host.endsWith("soundcloud.com") || host == "on.soundcloud.com"
+        override suspend fun getMetadata(url: String) = soundcloud.fromUrl(url)
+        override fun play(track: Track) { scPlayer?.load(track.ref) }
+        override fun pause() { scPlayer?.pause() }
+        override fun resume() { scPlayer?.resume() }
+        override fun seek(ms: Long) { scPlayer?.seek(ms) }
+        override fun stop() { scPlayer?.stop() }
+    }
+
+    /** Descargas: archivos del teléfono con MediaPlayer (con ecualizador). */
+    private inner class LocalProvider : MusicProvider {
+        override val source = Source.LOCAL
+        override val searchUnavailableReason: String? get() = null
+        override suspend fun search(query: String) = library.search(query)
+        override fun handlesLink(host: String) = false
+        override suspend fun getMetadata(url: String): Track? = null
+        override fun play(track: Track) = playLocal(track)
+        override fun pause() { localPlayer?.pause(); isPlaying = false }
+        override fun resume() { localPlayer?.start(); isPlaying = true }
+        override fun seek(ms: Long) { localPlayer?.seekTo(ms.toInt()) }
+        override fun stop() { localPoll?.cancel(); localPlayer?.release(); localPlayer = null }
+    }
+
+    val providers: Map<Source, MusicProvider> by lazy {
+        listOf(LocalProvider(), SpotifyProvider(), SoundCloudProvider(), YouTubeProvider()).associateBy { it.source }
+    }
 
     // ---------- Spotify ----------
 
@@ -670,6 +702,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         localPlayer?.release()
         localPlayer = MediaPlayer().apply {
             audioSessionId = fx.sessionId // el ecualizador está unido a esta sesión
+            setWakeMode(getApplication(), android.os.PowerManager.PARTIAL_WAKE_LOCK) // sigue con la pantalla apagada
             setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             setOnPreparedListener { mp ->

@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import android.view.View
+import android.net.Uri
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -170,9 +171,10 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, init
         LaunchedEffect(vm.message) {
             vm.message?.let { snackbar.showSnackbar(it); vm.message = null }
         }
-        BackHandler(enabled = expanded || stack.size > 1 || vm.addToPlaylistTrack != null) {
+        BackHandler(enabled = expanded || stack.size > 1 || vm.addToPlaylistTrack != null || vm.scBrowse != null) {
             when {
                 vm.addToPlaylistTrack != null -> vm.addToPlaylistTrack = null
+                vm.scBrowse != null -> vm.scBrowse = null
                 expanded -> expanded = false
                 else -> back()
             }
@@ -233,6 +235,11 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, init
                         onQueue = { expanded = false; go(Screen.QUEUE) },
                         onEq = { expanded = false; go(Screen.EQ) })
                 }
+            }
+
+            // Buscador de SoundCloud dentro de la app (sin claves)
+            AnimatedVisibility(vm.scBrowse != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                SoundCloudBrowser(vm, vm.scBrowse.orEmpty(), onClose = { vm.scBrowse = null })
             }
 
             // Panel "Añadir a playlist" (encima de todo)
@@ -559,7 +566,7 @@ private fun HomeEmpty(vm: MusicViewModel, onSettings: () -> Unit, top: Dp) {
                     StatusRow(Source.SPOTIFY, vm.spotify.isConfigured && vm.spotifyLoggedIn,
                         if (vm.spotifyLoggedIn) "Conectado" else "Falta iniciar sesión en Ajustes")
                     StatusRow(Source.SOUNDCLOUD, vm.soundcloud.isConfigured,
-                        if (vm.soundcloud.isConfigured) "Búsqueda activa" else "Solo enlaces (sin claves)")
+                        "Sin claves · busca dentro de SoundCloud")
                     StatusRow(Source.YOUTUBE, vm.youtube.isConfigured,
                         if (vm.youtube.isConfigured) "Búsqueda activa" else "Falta la clave en Ajustes")
                 }
@@ -667,6 +674,22 @@ private fun Results(vm: MusicViewModel, top: Dp) {
                 color = TextFaint, modifier = Modifier.padding(24.dp))
         }
         items(groups, key = { it.key + it.main.ref }) { g -> SongRow(vm, g) }
+        if (!vm.searching && (filter == null || filter == Source.SOUNDCLOUD)) item {
+            Row(
+                Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(Source.SOUNDCLOUD.color.copy(alpha = 0.14f))
+                    .border(1.dp, Source.SOUNDCLOUD.color.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                    .clickable { vm.openSoundCloud(vm.lastSearched) }.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SourceDot(Source.SOUNDCLOUD, Modifier.size(12.dp)); Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Buscar «${vm.lastSearched}» en SoundCloud", color = TextMain, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Elige una canción y suena aquí, sin claves", color = TextDim, fontSize = 12.sp)
+                }
+                Icon(Icons.Rounded.ChevronRight, null, tint = TextDim)
+            }
+        }
     }
 }
 
@@ -1481,6 +1504,101 @@ private fun AddSheet(vm: MusicViewModel) {
     }
 }
 
+// ======================= SoundCloud (sin claves) =======================
+
+/** Si la página es una canción de SoundCloud (soundcloud.com/artista/cancion), devuelve su enlace limpio. */
+private fun scTrackUrl(url: String?): String? {
+    val u = Uri.parse(url ?: return null)
+    if (!u.host.orEmpty().endsWith("soundcloud.com")) return null
+    val seg = u.pathSegments
+    if (seg.size != 2) return null
+    val reservedFirst = setOf("search", "discover", "stream", "you", "upload", "charts", "pages", "settings", "notifications", "messages",
+        "people", "tags", "popular", "terms-of-use", "jobs", "imprint", "pro", "feed", "signin", "login", "home", "library", "creators",
+        "mobile", "connect", "apps", "for", "artists", "premium", "go", "download", "explore", "station", "stations", "playlists")
+    val reservedSecond = setOf("sets", "tracks", "likes", "reposts", "albums", "popular-tracks", "following", "followers", "comments", "spotlight", "toptracks")
+    if (seg[0] in reservedFirst || seg[1] in reservedSecond) return null
+    return "https://soundcloud.com/${seg[0]}/${seg[1]}"
+}
+
+/**
+ * SoundCloud dentro de la app: navegas su sitio (buscar, artistas, listas) y cuando abres una canción
+ * aparece una barra para reproducirla en Mi Música (con el Widget oficial) o añadirla a una playlist.
+ */
+@Composable
+private fun SoundCloudBrowser(vm: MusicViewModel, query: String, onClose: () -> Unit) {
+    var pageUrl by remember { mutableStateOf<String?>(null) }
+    var pick by remember { mutableStateOf<Track?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var web by remember { mutableStateOf<WebView?>(null) }
+    BackHandler { val w = web; if (w != null && w.canGoBack()) w.goBack() else onClose() }
+    val trackUrl = scTrackUrl(pageUrl)
+    LaunchedEffect(trackUrl) {
+        pick = null
+        if (trackUrl == null) return@LaunchedEffect
+        loading = true
+        pick = runCatching { vm.soundcloud.fromUrl(trackUrl) }.getOrNull()
+        loading = false
+    }
+    Column(Modifier.fillMaxSize().background(Color(0xFF0B0A14)).systemBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassIconButton(Icons.Rounded.Close, "Cerrar", onClose)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SourceDot(Source.SOUNDCLOUD, Modifier.size(10.dp)); Spacer(Modifier.width(8.dp))
+                    Text("SoundCloud", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+                Text("Abre una canción para reproducirla en Mi Música", color = TextFaint, fontSize = 12.sp)
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        webViewClient = object : android.webkit.WebViewClient() {
+                            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { pageUrl = url }
+                            override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                                val host = request.url.host.orEmpty()
+                                return !(host.endsWith("soundcloud.com") || host.endsWith("sndcdn.com"))
+                            }
+                        }
+                        loadUrl(if (query.isBlank()) "https://soundcloud.com/discover" else "https://soundcloud.com/search/sounds?q=" + Uri.encode(query))
+                        web = this
+                    }
+                },
+                onRelease = { it.stopLoading(); it.destroy() },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        // Barra de la canción abierta
+        AnimatedVisibility(trackUrl != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+            Row(
+                Modifier.padding(10.dp).fillMaxWidth().glass(RoundedCornerShape(22.dp), 1.3f).background(Color(0x99120F22)).padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val t = pick
+                if (t != null) Artwork(t, Modifier.size(48.dp), RoundedCornerShape(10.dp))
+                else Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), color = Source.SOUNDCLOUD.color, strokeWidth = 2.dp) }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(t?.title ?: "Cargando…", color = TextMain, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(t?.artist.orEmpty(), color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (t != null) {
+                    IconButton(onClick = { vm.openAddSheet(t) }) { Icon(Icons.Rounded.AddCircleOutline, "Añadir a playlist", tint = TextMain) }
+                    Button(onClick = { web?.evaluateJavascript("document.querySelectorAll('audio,video').forEach(function(m){m.pause()})", null); vm.playNow(t); onClose() },
+                        shape = CircleShape, colors = ButtonDefaults.buttonColors(containerColor = Source.SOUNDCLOUD.color, contentColor = Color.White)) {
+                        Icon(Icons.Rounded.PlayArrow, null); Text("Reproducir")
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ======================= Descargas =======================
 
 @Composable
@@ -2044,12 +2162,15 @@ private fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit, onEq: () -> U
                 }
             }
             item {
-                SettingsCard(Source.SOUNDCLOUD, "Opcional. Sin claves puedes pegar o compartir enlaces de SoundCloud. Para buscar y descargar necesitas una app de SoundCloud.") {
-                    Steps("1. Registra una app en SoundCloud (a veces tardan en aprobarla):")
-                    LinkButton(ctx, "Abrir SoundCloud Apps", "https://soundcloud.com/you/apps", Source.SOUNDCLOUD.color)
-                    Steps("2. Copia el Client ID y el Client Secret y pégalos aquí:")
-                    KeyField(ctx, "Client ID", p.soundcloudClientId) { p.soundcloudClientId = it; p.soundcloudToken = ""; vm.settingsVersion++ }
-                    KeyField(ctx, "Client Secret", p.soundcloudSecret, secret = true) { p.soundcloudSecret = it; p.soundcloudToken = ""; vm.settingsVersion++ }
+                SettingsCard(Source.SOUNDCLOUD, "No necesitas claves ni cuenta de desarrollador. Suena con el reproductor oficial de SoundCloud.") {
+                    Steps(
+                        "• Al buscar, toca «Buscar en SoundCloud» al final de los resultados.",
+                        "• O comparte/pega un enlace de SoundCloud en Mi Música.",
+                    )
+                    Button(onClick = { vm.openSoundCloud("") }, shape = CircleShape, modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Source.SOUNDCLOUD.color, contentColor = Color.White)) {
+                        Text("Explorar SoundCloud", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
             item {

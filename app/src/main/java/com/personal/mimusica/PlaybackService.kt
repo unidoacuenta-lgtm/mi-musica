@@ -63,6 +63,25 @@ class PlaybackService : Service() {
 
     private val vm get() = controller?.get()
 
+    // YouTube, SoundCloud y Spotify (dentro de la app) suenan en reproductores web: con la pantalla apagada
+    // el teléfono puede "dormir" la CPU o el WiFi y cortarlos. Los mantenemos despiertos solo mientras suenan.
+    private val wakeLock by lazy {
+        (getSystemService(POWER_SERVICE) as android.os.PowerManager)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "MiMusica:reproduccion").apply { setReferenceCounted(false) }
+    }
+    private val wifiLock by lazy {
+        val mode = if (Build.VERSION.SDK_INT >= 29) android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            else @Suppress("DEPRECATION") android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        (applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager)
+            .createWifiLock(mode, "MiMusica:streaming").apply { setReferenceCounted(false) }
+    }
+    private fun updateLocks(on: Boolean) {
+        runCatching {
+            if (on) { if (!wakeLock.isHeld) wakeLock.acquire(4 * 60 * 60 * 1000L); if (!wifiLock.isHeld) wifiLock.acquire() }
+            else { if (wakeLock.isHeld) wakeLock.release(); if (wifiLock.isHeld) wifiLock.release() }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -110,6 +129,8 @@ class PlaybackService : Service() {
         val m = vm
         val t = m?.current
         val playing = m?.isPlaying == true
+        updateLocks(playing && t != null && (t.source == Source.YOUTUBE || t.source == Source.SOUNDCLOUD ||
+            (t.source == Source.SPOTIFY && m?.spotifyExternal == false)))
 
         // Con Spotify, la app de Spotify ya muestra sus controles (tarjeta de música / pantalla de bloqueo).
         // Para no salir duplicados, Mi Música apaga los suyos y deja solo un aviso mínimo y silencioso
@@ -185,6 +206,7 @@ class PlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        updateLocks(false)
         instance = null
         scope.cancel()
         session.release()
