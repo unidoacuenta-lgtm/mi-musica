@@ -48,6 +48,7 @@ export const state = {
   remoteTracks: [], remoteLoading: false, openRemote: null,
 
   addToPlaylist: null,   // track for the "add to playlist" dialog
+  spotifySdk: 'off', spotifySdkError: null,   // reproductor de Spotify dentro de la app
   ytLinked: false,
 };
 

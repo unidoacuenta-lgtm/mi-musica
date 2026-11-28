@@ -32,7 +32,7 @@ const qs = (o) => Object.entries(o).filter(([, v]) => v !== undefined && v !== n
 // ============================ SPOTIFY ============================
 
 const SP_API = 'https://api.spotify.com/v1';
-const SP_SCOPES = 'user-read-playback-state user-modify-playback-state user-read-currently-playing user-top-read user-read-recently-played user-library-read playlist-read-private playlist-read-collaborative';
+const SP_SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state user-read-currently-playing user-top-read user-read-recently-played user-library-read playlist-read-private playlist-read-collaborative';
 
 export const spotify = {
   get clientId() { return prefs.get('spClient', ''); },
@@ -166,6 +166,15 @@ export const spotify = {
     }
     if (d) return d.id;
     throw new ApiError('No encuentro la app de Spotify. Instálala en tu PC (spotify.com/download), ábrela una vez y vuelve a intentarlo');
+  },
+  /** Reproduce en un dispositivo concreto (el reproductor de Spotify dentro de Mi Música). */
+  async playOn(deviceId, uri) {
+    const go = () => this.api(`/me/player/play?device_id=${deviceId}`, { method: 'PUT', body: JSON.stringify({ uris: [uri] }) });
+    try { await go(); } catch (e) {
+      if (!/404/.test(e.message)) throw e;
+      await this.api('/me/player', { method: 'PUT', body: JSON.stringify({ device_ids: [deviceId], play: false }) }).catch(() => {});
+      await sleep(800); await go();
+    }
   },
   async play(uri) {
     const id = await this.deviceId();

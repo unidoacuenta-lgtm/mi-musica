@@ -132,7 +132,7 @@ function viewDeps() {
     case 'playlists': return [v, state.playlists, state.remotePlaylists, state.libraryLoading, state.libraryNeedsRelogin];
     case 'playlist': return [v, state.viewArg, state.playlists, cur, p];
     case 'remote': return [v, state.openRemote, state.remoteTracks, state.remoteLoading, cur, p];
-    case 'settings': return [v, settingsVersion];
+    case 'settings': return [v, settingsVersion, state.spotifySdk, state.spotifySdkError];
     default: return [v];
   }
 }
@@ -243,16 +243,20 @@ function viewSettings() {
   const copy = (text) => `<div class="copy" data-act="copy" data-text="${esc(text)}"><span>${esc(text)}</span><span>⧉</span></div>`;
   return `<h1 class="page">Ajustes</h1><div class="page-sub">Las claves se guardan solo en esta PC</div>
   <div class="settings">
-    <div class="glass card sc"><h3>${dot('SPOTIFY')} Spotify</h3><p>Requiere Spotify Premium y la <b>app de Spotify de escritorio</b> instalada (Mi Música la controla y la abre sola).</p>
-      ${link('Descargar Spotify para PC', 'https://www.spotify.com/download/', '#1DB954')}
+    <div class="glass card sc"><h3>${dot('SPOTIFY')} Spotify</h3><p>Requiere Spotify Premium. Spotify suena <b>dentro de Mi Música</b>, sin abrir la app de Spotify. Solo si tu PC no lo permite, se usa la app de Spotify de escritorio como respaldo.</p>
       <div class="steps">${step('1. Abre tu app en Spotify for Developers (la misma del teléfono) → Settings → Edit.')}</div>
       ${link('Abrir Spotify for Developers', 'https://developer.spotify.com/dashboard', '#1DB954')}
       <div class="steps">${step('2. En «Redirect URIs» escribe esta dirección (clic para copiar), toca <b>Add</b> y luego <b>Save</b>. Déjala junto a la del teléfono, no la borres:')}</div>
       ${copy(sp.redirectUri())}
       <div class="steps">${step('3. Pega el mismo Client ID que usas en el teléfono:')}</div>
       <div class="field"><input type="text" data-pref="spClient" value="${esc(sp.clientId)}" placeholder="Client ID"><button class="btn" data-act="paste" data-target="spClient">Pegar</button></div>
-      ${sp.isLoggedIn ? `<div class="row-h"><span class="ok spacer">✔ Sesión iniciada</span><button class="btn" data-act="sp-logout">Cerrar sesión</button></div>`
+      ${sp.isLoggedIn ? `<div class="row-h"><span class="ok spacer">✔ Sesión iniciada</span><button class="btn" data-act="sp-login">Volver a iniciar</button><button class="btn" data-act="sp-logout">Cerrar sesión</button></div>`
         : `<button class="btn green" style="width:100%;justify-content:center" data-act="sp-login">Iniciar sesión con Spotify</button>`}
+      <div class="trow"><div>Reproducir dentro de Mi Música<div class="muted">Sin abrir la app de Spotify (reproductor oficial de Spotify)</div></div>
+        <button class="toggle ${prefs.get('spInApp', true) ? 'on' : ''}" data-act="sp-inapp"></button></div>
+      <p>${state.spotifySdk === 'ready' ? '<span class="ok">✔ Spotify suena dentro de Mi Música</span>'
+        : state.spotifySdk === 'loading' ? 'Preparando el reproductor de Spotify…'
+        : state.spotifySdkError ? '⚠ ' + esc(state.spotifySdkError) : prefs.get('spInApp', true) ? 'Inicia sesión para activarlo' : 'Se usa la app de Spotify de la PC'}</p>
     </div>
     <div class="glass card sc"><h3>${dot('YOUTUBE')} YouTube</h3><p>Pega la misma clave de API que usas en el teléfono (Google Cloud).</p>
       ${link('Abrir credenciales de Google Cloud', 'https://console.cloud.google.com/apis/credentials', '#FF0033')}
@@ -500,7 +504,8 @@ const actions = {
   'sheet-new': () => { sheetNew = !sheetNew; rerenderSheet(); },
   'sheet-close': () => closeSheet(),
   'modal-close': (el, e) => { if (e.target.closest('[data-stop]') && !e.target.closest('[data-act="modal-close"]:not(.modal-bg)')) return; $('#modal-root').innerHTML = ''; set({ addToPlaylist: null }); },
-  'sp-login': () => C.spotifyLogin(), 'sp-logout': () => { C.spotifyLogout(); settingsVersion++; set({}); },
+  'sp-login': () => C.spotifyLogin(),
+  'sp-inapp': (el) => { const on = !prefs.get('spInApp', true); prefs.set('spInApp', on); el.classList.toggle('on', on); if (on) P.initSpotifySdk(); settingsVersion++; set({}); }, 'sp-logout': () => { C.spotifyLogout(); settingsVersion++; set({}); },
   ext: (el) => { closeMenu(); openExt(el.dataset.url); },
   copy: (el) => { closeMenu(); navigator.clipboard.writeText(el.dataset.text).then(() => toast('Copiado')); },
   paste: async (el) => { try { const v = (await navigator.clipboard.readText()).trim(); const inp = $(`[data-pref="${el.dataset.target}"]`); inp.value = v; inp.dispatchEvent(new Event('input', { bubbles: true })); } catch { toast('No se pudo pegar: usa Ctrl+V'); } },

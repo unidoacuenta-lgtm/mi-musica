@@ -15,17 +15,33 @@
     "electron-updater": "6.8.11"
   },
   "devDependencies": {
-    "electron": "45.2.3",
+    "electron": "git+https://github.com/castlabs/electron-releases.git#v45.2.1+wvcus",
     "electron-builder": "26.18.0"
   },
   "build": {
     "appId": "com.personal.mimusica.pc",
     "productName": "Mi Música",
     "executableName": "MiMusica",
-    "files": ["main.js", "preload.js", "package.json"],
-    "extraResources": [{ "from": "../web", "to": "web" }],
-    "directories": { "buildResources": "build", "output": "dist" },
-    "win": { "target": "nsis", "icon": "build/icon.png", "artifactName": "MiMusica-Setup.${ext}" },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../web",
+        "to": "web"
+      }
+    ],
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png",
+      "artifactName": "MiMusica-Setup.${ext}"
+    },
     "nsis": {
       "oneClick": true,
       "perMachine": false,
@@ -34,6 +50,15 @@
       "shortcutName": "Mi Música",
       "runAfterFinish": true
     },
-    "publish": [{ "provider": "generic", "url": "https://github.com/unidoacuenta-lgtm/mi-musica/releases/download/pc" }]
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/unidoacuenta-lgtm/mi-musica/releases/download/pc"
+      }
+    ],
+    "electronVersion": "45.2.1+wvcus",
+    "electronDownload": {
+      "mirror": "https://github.com/castlabs/electron-releases/releases/download/v"
+    }
   }
 }

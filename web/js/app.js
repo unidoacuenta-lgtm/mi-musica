@@ -12,7 +12,7 @@ async function main() {
   startEffects();
   // ¿Volvemos del inicio de sesión de Spotify?
   try {
-    if (await spotify.handleRedirect()) { toast('Spotify conectado ✔'); set({ view: 'home' }); }
+    if (await spotify.handleRedirect()) { toast('Spotify conectado ✔'); set({ view: 'home', spotifyNeedsRelogin: false }); }
   } catch (e) { toast(e.message); }
   initUI();
   initPlayers();

@@ -1,5 +1,5 @@
 // Mi Música para PC (Windows) — proceso principal de Electron
-const { app, BrowserWindow, ipcMain, shell, net } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, net, components } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
@@ -12,6 +12,8 @@ const PORT = 47821;
 const WEB = app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, '..', 'web');
 let win = null;
 let manualCheck = false;
+// La música puede empezar sola (cola, autoplay) sin que tengas que hacer clic primero
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 // Solo una ventana de Mi Música a la vez
 if (!app.requestSingleInstanceLock()) { app.quit(); }
@@ -117,6 +119,8 @@ ipcMain.handle('check-updates', () => { manualCheck = true; if (app.isPackaged) 
 ipcMain.handle('install-update', () => autoUpdater.quitAndInstall(true, true));
 
 app.whenReady().then(async () => {
+  // Widevine (protección de Spotify): se descarga/actualiza sola la primera vez
+  try { if (components) await components.whenReady(); } catch (e) { console.error('Widevine no disponible', e); }
   try { await startServer(); } catch (e) { console.error('No se pudo abrir el puerto', PORT, e); }
   createWindow();
   if (app.isPackaged) {

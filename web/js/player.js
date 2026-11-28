@@ -6,6 +6,8 @@ let yt = null, ytReady = false, ytPending = null, ytWatch = null;
 let sc = null, scFrame = null, scLastProgress = 0;
 let spPoll = null, spBase = 0, spStamp = 0, spLastPos = 0, spLastDur = 0;
 let errorStreak = 0, unshuffled = null, autoplayJob = null;
+// Reproductor oficial de Spotify DENTRO de Mi Música (no abre la app de Spotify)
+let sdk = null, sdkDevice = null, sdkState = 'off', viaSdk = false, sdkConfirmed = false;
 
 const loadScript = (src) => new Promise((ok, fail) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = fail; document.head.appendChild(s); });
 
@@ -25,6 +27,7 @@ export function initPlayers() {
   };
   loadScript('https://www.youtube.com/iframe_api').catch(() => toast('No se pudo cargar YouTube (¿sin internet?)'));
   loadScript('https://w.soundcloud.com/player/api.js').catch(() => {});
+  initSpotifySdk();
 
   // Barra de progreso fluida entre avisos
   setInterval(() => {
@@ -207,6 +210,7 @@ export function togglePlay() {
   const t = current(); if (!t) return;
   const play = !state.playing;
   if (t.source === 'SPOTIFY') {
+    if (viaSdk && sdk) { (play ? sdk.resume() : sdk.pause()).then(() => set({ playing: play })); return; }
     (play ? spotify.resume() : spotify.pause()).then(() => { spStamp = performance.now(); spBase = state.positionMs; set({ playing: play }); if (play) startSpotifyPoll(); })
       .catch((e) => toast(e.message));
   } else if (t.source === 'YOUTUBE') { if (ytReady) play ? yt.playVideo() : yt.pauseVideo(); }
@@ -216,7 +220,7 @@ export function togglePlay() {
 export function seek(ms) {
   const t = current(); if (!t) return;
   state.positionMs = ms;
-  if (t.source === 'SPOTIFY') { spBase = ms; spStamp = performance.now(); spotify.seek(ms).catch(() => {}); }
+  if (t.source === 'SPOTIFY') { spBase = ms; spStamp = performance.now(); if (viaSdk && sdk) sdk.seek(ms); else spotify.seek(ms).catch(() => {}); }
   else if (t.source === 'YOUTUBE' && ytReady) yt.seekTo(ms / 1000, true);
   else if (t.source === 'SOUNDCLOUD' && sc) sc.seekTo(ms);
 }
@@ -227,19 +231,59 @@ export function setVolume(v) {
   state.volume = v; prefs.set('volume', v);
   if (ytReady) yt.setVolume(v);
   if (sc) sc.setVolume(v);
-  if (current()?.source === 'SPOTIFY') { clearTimeout(volTimer); volTimer = setTimeout(() => spotify.volume(v).catch(() => {}), 250); }
+  if (sdk) sdk.setVolume(v / 100).catch?.(() => {});
+  if (current()?.source === 'SPOTIFY' && !viaSdk) { clearTimeout(volTimer); volTimer = setTimeout(() => spotify.volume(v).catch(() => {}), 250); }
 }
 
 function stopSource(src) {
-  if (src === 'SPOTIFY') { clearInterval(spPoll); spotify.pause().catch(() => {}); }
+  if (src === 'SPOTIFY') { clearInterval(spPoll); if (viaSdk && sdk) sdk.pause(); else spotify.pause().catch(() => {}); }
   else if (src === 'YOUTUBE') { clearTimeout(ytWatch); if (ytReady) yt.pauseVideo(); }
   else if (src === 'SOUNDCLOUD') { if (sc) sc.pause(); }
 }
 function stopAll() { const t = current(); if (t) stopSource(t.source); }
 
-// ---- Spotify (app de Spotify de la PC) ----
+// ---- Spotify ----
+// 1º el reproductor oficial dentro de Mi Música (Web Playback SDK) · 2º si no se puede, la app de Spotify de la PC
+export function initSpotifySdk() {
+  if (!spotify.isConfigured || !spotify.isLoggedIn || !prefs.get('spInApp', true)) return;
+  if (sdkState === 'loading' || sdkState === 'ready') return;
+  sdkState = 'loading'; set({ spotifySdk: 'loading' });
+  const fail = (msg, relogin = false) => {
+    sdkState = 'failed'; sdkDevice = null;
+    set({ spotifySdk: 'failed', spotifySdkError: msg, ...(relogin ? { spotifyNeedsRelogin: true } : {}) });
+  };
+  window.onSpotifyWebPlaybackSDKReady = () => {
+    sdk = new Spotify.Player({
+      name: window.mimusica ? 'Mi Música (PC)' : 'Mi Música',
+      getOAuthToken: (cb) => { spotify.token().then(cb).catch(() => {}); },
+      volume: state.volume / 100,
+    });
+    sdk.addListener('ready', ({ device_id }) => { sdkDevice = device_id; sdkState = 'ready'; set({ spotifySdk: 'ready', spotifySdkError: null }); });
+    sdk.addListener('not_ready', () => { sdkDevice = null; });
+    sdk.addListener('initialization_error', ({ message }) => fail('Este equipo no puede reproducir Spotify dentro de la app (' + message + '). Se usará la app de Spotify'));
+    sdk.addListener('authentication_error', () => fail('Vuelve a iniciar sesión en Spotify (Ajustes) para dar el permiso de reproducir dentro de Mi Música', true));
+    sdk.addListener('account_error', () => fail('Reproducir dentro de Mi Música requiere Spotify Premium'));
+    sdk.addListener('playback_error', ({ message }) => { if (viaSdk) toast('Spotify: ' + message); });
+    sdk.addListener('player_state_changed', onSdkState);
+    sdk.connect();
+  };
+  if (window.Spotify?.Player) window.onSpotifyWebPlaybackSDKReady();
+  else loadScript('https://sdk.scdn.co/spotify-player.js').catch(() => fail('No se pudo cargar el reproductor de Spotify'));
+}
+
 async function playSpotify(t) {
   set({ busy: true });
+  sdkConfirmed = false;
+  if (sdkState === 'ready' && sdkDevice) {
+    try {
+      sdk.activateElement?.();
+      await spotify.playOn(sdkDevice, t.ref);
+      viaSdk = true; errorStreak = 0; spBase = 0; spStamp = performance.now();
+      set({ playing: true, busy: false });
+      return;
+    } catch (e) { console.warn('SDK', e); }
+  }
+  viaSdk = false;
   try {
     await spotify.play(t.ref);
     errorStreak = 0; spBase = 0; spStamp = performance.now();
@@ -247,6 +291,21 @@ async function playSpotify(t) {
     startSpotifyPoll();
   } catch (e) { toast(e.message); }
   set({ busy: false });
+}
+
+function onSdkState(st) {
+  const t = current();
+  if (!st || !t || t.source !== 'SPOTIFY' || !viaSdk) return;
+  const cur = st.track_window?.current_track;
+  const ours = cur && (cur.uri === t.ref || cur.linked_from?.uri === t.ref);
+  const nearEnd = state.durationMs > 0 && state.positionMs >= state.durationMs - 4000;
+  if (!ours) { if (sdkConfirmed && nearEnd) { sdkConfirmed = false; onTrackEnded(); } return; }
+  const endedHere = sdkConfirmed && st.paused && st.position === 0 && (nearEnd || st.track_window?.previous_tracks?.some((p) => p.uri === t.ref));
+  if (endedHere) { sdkConfirmed = false; onTrackEnded(); return; }
+  sdkConfirmed = true;
+  spBase = st.position; spStamp = performance.now();
+  state.positionMs = st.position; if (st.duration) state.durationMs = st.duration;
+  if (state.playing !== !st.paused) set({ playing: !st.paused });
 }
 
 function startSpotifyPoll() {
