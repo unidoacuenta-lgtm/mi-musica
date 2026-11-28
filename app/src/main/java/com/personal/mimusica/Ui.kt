@@ -694,6 +694,17 @@ private fun Results(vm: MusicViewModel, top: Dp) {
                 }
             }
         }
+        vm.correctedQuery?.let { fixed ->
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.AutoFixHigh, null, tint = Accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("También busqué «$fixed»", color = TextDim, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("Solo eso", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { vm.search(fixed) }.padding(6.dp))
+                }
+            }
+        }
         if (!vm.searching && groups.isEmpty() && errs.isEmpty()) item {
             val none = !vm.spotify.isLoggedIn && !vm.youtube.isConfigured && !vm.soundcloud.isConfigured
             Text(if (none) "Sin resultados. Conecta Spotify, YouTube o SoundCloud en Ajustes para buscar en ellos." else "Sin resultados",

@@ -21,6 +21,7 @@ import androidx.lifecycle.viewModelScope
 import com.spotify.protocol.types.PlayerState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -76,6 +77,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     val suggestions = mutableStateListOf<Suggestion>()
     /** Lo último que se buscó (para no mostrar sugerencias de algo ya buscado). */
     var lastSearched by mutableStateOf("")
+    /** Si escribiste algo con una falta, la búsqueda corregida que también se hizo */
+    var correctedQuery by mutableStateOf<String?>(null)
         private set
     private var suggestJob: Job? = null
 
@@ -213,9 +216,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         results.clear(); errors.clear()
         searching = true; searchedOnce = true; filter = null
         library.search(text).takeIf { it.isNotEmpty() }?.let { results[Source.LOCAL] = it }
+        correctedQuery = null
         searchJob = viewModelScope.launch {
+            // Corrector: las predicciones de Google/YouTube arreglan faltas de ortografía ("bad bnny" → "bad bunny")
+            val fixJob = async { runCatching { spellFix(text) }.getOrNull() }
             // Cada plataforma busca por su cuenta; las que no están listas (sin clave/sesión) no muestran aviso
-            val jobs = providers.values.filter { it.source != Source.LOCAL && it.searchUnavailableReason == null }.map { p ->
+            val ready = providers.values.filter { it.source != Source.LOCAL && it.searchUnavailableReason == null }
+            val jobs = ready.map { p ->
                 async {
                     runCatching { p.search(text) }
                         .onSuccess { results[p.source] = it }
@@ -223,8 +230,53 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
                 }
             }
             jobs.forEach { it.await() }
+            // Si había una falta, buscamos también lo corregido y lo mezclamos (YouTube ya tolera faltas; así no gastamos su cuota)
+            val fixed = fixJob.await()
+            if (fixed != null) {
+                correctedQuery = fixed
+                library.search(fixed).takeIf { it.isNotEmpty() }?.let { l -> results[Source.LOCAL] = (results[Source.LOCAL].orEmpty() + l).distinctBy { it.ref } }
+                ready.filter { it.source != Source.YOUTUBE }.map { p ->
+                    async {
+                        runCatching { p.search(fixed) }.onSuccess { extra ->
+                            val orig = results[p.source].orEmpty()
+                            // Intercalado: lo corregido primero (lo más probable que buscabas) y luego lo original
+                            val mixed = mutableListOf<Track>()
+                            for (i in 0 until maxOf(orig.size, extra.size)) { extra.getOrNull(i)?.let(mixed::add); orig.getOrNull(i)?.let(mixed::add) }
+                            results[p.source] = mixed.distinctBy { it.ref }
+                            errors.remove(p.source)
+                        }
+                    }
+                }.forEach { it.await() }
+            }
             searching = false
         }
+    }
+
+    /** Devuelve la búsqueda corregida si la escrita tiene una falta (o null si está bien escrita). */
+    private suspend fun spellFix(q: String): String? {
+        fun norm(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "").replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
+        val nq = norm(q)
+        if (nq.length < 3) return null
+        val preds = Suggest.fetch(q)
+        if (preds.any { norm(it).startsWith(nq) }) return null // ya estaba bien escrito
+        if (preds.isEmpty()) {
+            // Ni Google la reconoce: probamos quitando una palabra (la mal escrita) para encontrar al menos al artista
+            val words = nq.split(" ")
+            if (words.size !in 2..5) return null
+            return coroutineScope {
+                words.indices.map { i ->
+                    async {
+                        val rest = words.filterIndexed { j, _ -> j != i }.joinToString(" ")
+                        rest.takeIf { it.length >= 3 && runCatching { Suggest.fetch(it) }.getOrDefault(emptyList()).any { p -> norm(p).startsWith(it) } }
+                    }
+                }.firstNotNullOfOrNull { it.await() }
+            }
+        }
+        val top = preds.first().trim()
+        val n = nq.split(" ").size
+        val cand = top.split(Regex("\\s+")).take(n).joinToString(" ")
+        return cand.takeIf { norm(it) != nq && it.isNotBlank() }
     }
 
     /**

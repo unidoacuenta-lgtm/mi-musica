@@ -186,6 +186,7 @@ function viewSearch() {
   const list = REG.v.add(groups.map((g) => g.main));
   const none = !(spotify.isConfigured && spotify.isLoggedIn) && !youtube.isConfigured && !soundcloud.isConfigured;
   return `<h1 class="page">Resultados</h1><div class="page-sub">para «${esc(state.lastSearched)}»${state.searching ? ' · buscando…' : ` · ${groups.length} canciones`}</div>
+    ${state.correctedQuery ? `<div class="row-h" style="margin:0 0 10px;gap:8px"><span class="dimt">✨ También busqué «${esc(state.correctedQuery)}»</span><button class="chip" data-act="search" data-q="${esc(state.correctedQuery)}">Solo eso</button></div>` : ''}
     ${errs.length ? `<div class="glass card">${errs.map(([s, e]) => `<div class="row-h">${dot(s)}<span class="dimt">${SOURCES[s].label}: ${esc(e)}</span></div>`).join('')}</div>` : ''}
     ${!state.searching && !groups.length && !errs.length ? `<div class="empty">${none ? 'Conecta Spotify o YouTube en Ajustes para buscar en ellos. SoundCloud no necesita claves: búscalo aquí abajo.' : 'Sin resultados'}</div>` : ''}
     ${groups.length ? `<div class="tracks">${tracksHead()}${groups.map((g, i) => trackRow(REG.v, g.main, i, { versions: g.versions, list, act: 'row-play-now' })).join('')}</div>` : ''}

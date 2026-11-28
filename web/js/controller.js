@@ -14,14 +14,50 @@ export async function search(q) {
   const history = [text, ...state.history.filter((h) => h.toLowerCase() !== text.toLowerCase())].slice(0, 12);
   prefs.set('history', history);
   const seq = ++searchSeq;
-  set({ history, view: 'search', results: {}, errors: {}, filter: null, searching: true });
+  set({ history, view: 'search', results: {}, errors: {}, filter: null, searching: true, correctedQuery: null });
   // Cada plataforma busca por su cuenta; las que no están listas no muestran aviso
   const jobs = Object.values(providers).filter((p) => p.searchUnavailableReason === null).map(async (p) => {
     try { const r = await p.search(text); if (seq === searchSeq) set({ results: { ...state.results, [p.source]: r } }); }
     catch (e) { if (seq === searchSeq) set({ errors: { ...state.errors, [p.source]: e.message } }); }
   });
+  const fixP = spellFix(text).catch(() => null);
   await Promise.all(jobs);
+  // Corrector: si había una falta, también buscamos lo corregido (YouTube ya tolera faltas; así no gastamos su cuota)
+  const fixed = await fixP;
+  if (fixed && seq === searchSeq) {
+    set({ correctedQuery: fixed });
+    await Promise.all(Object.values(providers).filter((p) => p.searchUnavailableReason === null && p.source !== 'YOUTUBE').map(async (p) => {
+      try {
+        const extra = await p.search(fixed); if (seq !== searchSeq) return;
+        const orig = state.results[p.source] || []; const mixed = []; const seen = new Set();
+        for (let i = 0; i < Math.max(orig.length, extra.length); i++) for (const t of [extra[i], orig[i]]) if (t && !seen.has(t.ref)) { seen.add(t.ref); mixed.push(t); }
+        const errors = { ...state.errors }; delete errors[p.source];
+        set({ results: { ...state.results, [p.source]: mixed }, errors });
+      } catch {}
+    }));
+  }
   if (seq === searchSeq) set({ searching: false });
+}
+
+/** Devuelve la búsqueda corregida si la escrita tiene una falta (o null si está bien escrita). */
+async function spellFix(q) {
+  const norm = (s) => s.toLowerCase().normalize('NFD').replace(/\p{M}+/gu, '').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
+  const nq = norm(q); if (nq.length < 3) return null;
+  const preds = await suggestQueries(q);
+  if (preds.some((p) => norm(p).startsWith(nq))) return null;
+  if (!preds.length) {
+    // Ni Google la reconoce: probamos quitando una palabra (la mal escrita) para encontrar al menos al artista
+    const words = nq.split(' ');
+    if (words.length < 2 || words.length > 5) return null;
+    const tries = await Promise.all(words.map(async (_, i) => {
+      const rest = words.filter((__, j) => j !== i).join(' ');
+      if (rest.length < 3) return null;
+      return (await suggestQueries(rest)).some((p) => norm(p).startsWith(rest)) ? rest : null;
+    }));
+    return tries.find(Boolean) || null;
+  }
+  const cand = preds[0].trim().split(/\s+/).slice(0, nq.split(' ').length).join(' ');
+  return cand && norm(cand) !== nq ? cand : null;
 }
 
 /** Si es un enlace de Spotify/YouTube/SoundCloud lo reproduce directo. */
