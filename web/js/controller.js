@@ -1,7 +1,7 @@
 // Búsqueda, autocompletado, recomendaciones y biblioteca (me gusta / playlists)
 import { state, set, prefs, toast, myPlaylists } from './store.js';
 import { spotify, youtube, soundcloud, suggestQueries, buildRecs, ApiError } from './services.js';
-import { playNow } from './player.js';
+import { playNow, providers } from './player.js';
 
 // ======================= BÚSQUEDA =======================
 
@@ -15,13 +15,10 @@ export async function search(q) {
   prefs.set('history', history);
   const seq = ++searchSeq;
   set({ history, view: 'search', results: {}, errors: {}, filter: null, searching: true });
-  const jobs = [
-    ['SPOTIFY', spotify.isConfigured && spotify.isLoggedIn, () => spotify.search(text)],
-    ['YOUTUBE', youtube.isConfigured, () => youtube.search(text)],
-    ['SOUNDCLOUD', soundcloud.isConfigured, () => soundcloud.search(text)],
-  ].filter(([, ok]) => ok).map(async ([src, , fn]) => {
-    try { const r = await fn(); if (seq === searchSeq) set({ results: { ...state.results, [src]: r } }); }
-    catch (e) { if (seq === searchSeq) set({ errors: { ...state.errors, [src]: e.message } }); }
+  // Cada plataforma busca por su cuenta; las que no están listas no muestran aviso
+  const jobs = Object.values(providers).filter((p) => p.searchUnavailableReason === null).map(async (p) => {
+    try { const r = await p.search(text); if (seq === searchSeq) set({ results: { ...state.results, [p.source]: r } }); }
+    catch (e) { if (seq === searchSeq) set({ errors: { ...state.errors, [p.source]: e.message } }); }
   });
   await Promise.all(jobs);
   if (seq === searchSeq) set({ searching: false });
@@ -33,18 +30,9 @@ export function handleLink(raw) {
   const url = new URL(m[0]); const host = url.host.replace(/^(www|m|music)\./, '');
   (async () => {
     try {
-      let t;
-      if (host === 'open.spotify.com') {
-        const id = url.pathname.match(/track\/([A-Za-z0-9]+)/)?.[1];
-        if (!id) throw new ApiError('Solo se pueden abrir canciones de Spotify (no álbumes ni playlists)');
-        t = await spotify.track(id);
-      } else if (host === 'youtu.be') t = await youtube.fromId(url.pathname.slice(1));
-      else if (host.endsWith('youtube.com')) {
-        const id = url.searchParams.get('v') || url.pathname.match(/\/(shorts|embed|live)\/([\w-]{6,})/)?.[2];
-        if (!id) throw new ApiError('No encontré el video en ese enlace');
-        t = await youtube.fromId(id);
-      } else if (host.endsWith('soundcloud.com')) t = await soundcloud.fromUrl(m[0]);
-      else throw new ApiError('Ese enlace no es de Spotify, YouTube ni SoundCloud');
+      const p = Object.values(providers).find((x) => x.handlesLink(host));
+      if (!p) throw new ApiError('Ese enlace no es de Spotify, YouTube ni SoundCloud');
+      const t = await p.getMetadata(m[0]);
       if (t) playNow(t);
     } catch (e) { toast(e.message); }
   })();
@@ -161,3 +149,22 @@ export async function spotifyLogin() {
   await spotify.login();
 }
 export function spotifyLogout() { spotify.logout(); set({ remotePlaylists: [] }); toast('Sesión de Spotify cerrada'); }
+
+// ======================= SOUNDCLOUD sin claves =======================
+
+/** Abre SoundCloud dentro de la app (en la PC, una ventana de SoundCloud con botón para reproducir aquí). */
+export function openSoundCloud(q) {
+  const url = q ? `https://soundcloud.com/search/sounds?q=${encodeURIComponent(q)}` : 'https://soundcloud.com/discover';
+  if (window.mimusica?.openSoundCloud) window.mimusica.openSoundCloud(url);
+  else window.open(url, '_blank');
+}
+
+/** Llega desde la ventana de SoundCloud: reproducir o añadir la canción elegida. */
+export async function onSoundCloudPick({ url, action }) {
+  try {
+    const t = await soundcloud.fromUrl(url);
+    if (action === 'add') return t; // la interfaz abre el panel de playlists
+    playNow(t);
+  } catch (e) { toast(e.message); }
+  return null;
+}

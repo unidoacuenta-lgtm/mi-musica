@@ -157,7 +157,7 @@ function viewHome() {
       <div style="display:flex;flex-wrap:wrap;gap:8px">${state.history.map((h) => `<button class="chip" data-act="search" data-q="${esc(h)}">${esc(h)}</button>`).join('')}</div>` : ''}
     <h2 class="sec">Tus servicios</h2>
     <div class="glass card" style="max-width:640px">
-      ${[['SPOTIFY', sp, sp ? 'Conectado' : 'Falta iniciar sesión'], ['YOUTUBE', youtube.isConfigured, youtube.isConfigured ? 'Búsqueda activa' : 'Falta la clave'], ['SOUNDCLOUD', soundcloud.isConfigured, soundcloud.isConfigured ? 'Búsqueda activa' : 'Solo enlaces']]
+      ${[['SPOTIFY', sp, sp ? 'Conectado' : 'Falta iniciar sesión'], ['YOUTUBE', youtube.isConfigured, youtube.isConfigured ? 'Búsqueda activa' : 'Falta la clave'], ['SOUNDCLOUD', true, 'Sin claves · busca dentro de SoundCloud']]
         .map(([s, ok, txt]) => `<div class="row-h" style="padding:6px 0">${dot(s)}<span style="flex:1">${SOURCES[s].label}</span><span class="${ok ? 'ok' : 'muted'}">${txt}</span></div>`).join('')}
       <button class="btn" style="margin-top:10px" data-act="go" data-v="settings">⚙ Conectar en Ajustes</button>
     </div>`;
@@ -171,8 +171,10 @@ function viewSearch() {
   const none = !(spotify.isConfigured && spotify.isLoggedIn) && !youtube.isConfigured && !soundcloud.isConfigured;
   return `<h1 class="page">Resultados</h1><div class="page-sub">para «${esc(state.lastSearched)}»${state.searching ? ' · buscando…' : ` · ${groups.length} canciones`}</div>
     ${errs.length ? `<div class="glass card">${errs.map(([s, e]) => `<div class="row-h">${dot(s)}<span class="dimt">${SOURCES[s].label}: ${esc(e)}</span></div>`).join('')}</div>` : ''}
-    ${!state.searching && !groups.length && !errs.length ? `<div class="empty">${none ? 'Sin resultados. Conecta Spotify, YouTube o SoundCloud en Ajustes para buscar en ellos.' : 'Sin resultados'}</div>` : ''}
-    ${groups.length ? `<div class="tracks">${tracksHead()}${groups.map((g, i) => trackRow(REG.v, g.main, i, { versions: g.versions, list, act: 'row-play-now' })).join('')}</div>` : ''}`;
+    ${!state.searching && !groups.length && !errs.length ? `<div class="empty">${none ? 'Conecta Spotify o YouTube en Ajustes para buscar en ellos. SoundCloud no necesita claves: búscalo aquí abajo.' : 'Sin resultados'}</div>` : ''}
+    ${groups.length ? `<div class="tracks">${tracksHead()}${groups.map((g, i) => trackRow(REG.v, g.main, i, { versions: g.versions, list, act: 'row-play-now' })).join('')}</div>` : ''}
+    ${!state.searching && (!f || f === 'SOUNDCLOUD') ? `<div class="link" style="border-color:#FF550088;background:#FF550022;margin-top:12px;max-width:760px" data-act="sc-open" data-q="${esc(state.lastSearched)}">
+      <span>${dot('SOUNDCLOUD')} Buscar «${esc(state.lastSearched)}» en SoundCloud <span class="muted" style="font-weight:500">· elige una canción y suena aquí, sin claves</span></span><span>↗</span></div>` : ''}`;
 }
 
 function viewQueue() {
@@ -263,10 +265,8 @@ function viewSettings() {
       ${link('Abrir credenciales de Google Cloud', 'https://console.cloud.google.com/apis/credentials', '#FF0033')}
       <div class="field"><input type="password" data-pref="ytKey" value="${esc(youtube.key)}" placeholder="Clave de API"><button class="btn" data-act="paste" data-target="ytKey">Pegar</button></div>
     </div>
-    <div class="glass card sc"><h3>${dot('SOUNDCLOUD')} SoundCloud <span class="muted" style="font-size:12px;font-weight:500">opcional</span></h3><p>Sin claves puedes pegar enlaces de SoundCloud en el buscador. Para buscar, usa el Client ID y Secret de tu app de SoundCloud.</p>
-      ${link('Abrir SoundCloud Apps', 'https://soundcloud.com/you/apps', '#FF5500')}
-      <div class="field"><input type="text" data-pref="scClient" value="${esc(soundcloud.clientId)}" placeholder="Client ID"></div>
-      <div class="field"><input type="password" data-pref="scSecret" value="${esc(soundcloud.secret)}" placeholder="Client Secret"></div>
+    <div class="glass card sc"><h3>${dot('SOUNDCLOUD')} SoundCloud</h3><p>No necesitas claves ni cuenta de desarrollador: suena con el reproductor oficial de SoundCloud. Al buscar, usa «Buscar en SoundCloud» al final de los resultados, o pega un enlace de SoundCloud.</p>
+      <button class="btn" style="background:#FF5500;color:#fff" data-act="sc-open" data-q="">Explorar SoundCloud</button>
     </div>
     <div class="glass card sc"><h3>🎨 Personalizar</h3><p>Fondo, tu foto o GIF, colores, efectos y nombre.</p><button class="btn accent" data-act="go" data-v="look">Abrir Personalizar</button>
       <h3 style="margin-top:18px">ℹ️ Mi Música para PC</h3><p>Versión ${esc(v)}. Se actualiza sola desde tu GitHub.</p>
@@ -506,6 +506,7 @@ const actions = {
   'sheet-close': () => closeSheet(),
   'modal-close': (el, e) => { if (e.target.closest('[data-stop]') && !e.target.closest('[data-act="modal-close"]:not(.modal-bg)')) return; $('#modal-root').innerHTML = ''; set({ addToPlaylist: null }); },
   'sp-login': () => C.spotifyLogin(),
+  'sc-open': (el) => C.openSoundCloud(el.dataset.q || ''),
   'sp-inapp': (el) => { const on = !prefs.get('spInApp', true); prefs.set('spInApp', on); el.classList.toggle('on', on); if (on) P.initSpotifySdk(); settingsVersion++; set({}); }, 'sp-logout': () => { C.spotifyLogout(); settingsVersion++; set({}); },
   ext: (el) => { closeMenu(); openExt(el.dataset.url); },
   copy: (el) => { closeMenu(); navigator.clipboard.writeText(el.dataset.text).then(() => toast('Copiado')); },
@@ -618,6 +619,9 @@ export function initUI() {
   });
   $('#lyr-scroll')?.addEventListener('wheel', () => { userScrolledAt = Date.now(); });
   document.addEventListener('wheel', (e) => { if (e.target.closest('#lyr-scroll')) userScrolledAt = Date.now(); }, { passive: true });
+
+  // ---- canción elegida en la ventana de SoundCloud ----
+  desk?.onSoundCloudPick?.(async (pick) => { const t = await C.onSoundCloudPick(pick); if (t) openAddSheet(t); });
 
   // ---- actualizaciones de la app de PC ----
   desk?.onUpdate?.((u) => {

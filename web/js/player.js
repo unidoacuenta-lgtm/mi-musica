@@ -1,6 +1,6 @@
 // Reproductor: cola, aleatorio/repetir/autoplay y los tres motores (Spotify, YouTube, SoundCloud)
 import { state, set, current, prefs, playLog, mergeKey, toast } from './store.js';
-import { spotify, getLyrics, autoplayFor } from './services.js';
+import { spotify, youtube, soundcloud, getLyrics, autoplayFor, ApiError } from './services.js';
 
 let yt = null, ytReady = false, ytPending = null, ytWatch = null;
 let sc = null, scFrame = null, scLastProgress = 0;
@@ -199,30 +199,21 @@ export function playIndex(i) {
   prefetchAutoplay();
   if (prev && prev.source !== t.source) stopSource(prev.source);
   clearInterval(spPoll); clearTimeout(ytWatch);
-  if (t.source === 'SPOTIFY') playSpotify(t);
-  else if (t.source === 'YOUTUBE') playYouTube(t);
-  else if (t.source === 'SOUNDCLOUD') playSoundCloud(t);
+  providers[t.source].play(t);
   updateMediaSession();
   if (state.showLyrics || state.npOpen) loadLyrics();
 }
 
 export function togglePlay() {
   const t = current(); if (!t) return;
-  const play = !state.playing;
-  if (t.source === 'SPOTIFY') {
-    if (viaSdk && sdk) { (play ? sdk.resume() : sdk.pause()).then(() => set({ playing: play })); return; }
-    (play ? spotify.resume() : spotify.pause()).then(() => { spStamp = performance.now(); spBase = state.positionMs; set({ playing: play }); if (play) startSpotifyPoll(); })
-      .catch((e) => toast(e.message));
-  } else if (t.source === 'YOUTUBE') { if (ytReady) play ? yt.playVideo() : yt.pauseVideo(); }
-  else if (t.source === 'SOUNDCLOUD') { if (sc) play ? sc.play() : sc.pause(); }
+  const p = providers[t.source];
+  if (state.playing) p.pause(); else p.resume();
 }
 
 export function seek(ms) {
   const t = current(); if (!t) return;
   state.positionMs = ms;
-  if (t.source === 'SPOTIFY') { spBase = ms; spStamp = performance.now(); if (viaSdk && sdk) sdk.seek(ms); else spotify.seek(ms).catch(() => {}); }
-  else if (t.source === 'YOUTUBE' && ytReady) yt.seekTo(ms / 1000, true);
-  else if (t.source === 'SOUNDCLOUD' && sc) sc.seekTo(ms);
+  providers[t.source].seek(ms);
 }
 
 let volTimer = null;
@@ -235,11 +226,7 @@ export function setVolume(v) {
   if (current()?.source === 'SPOTIFY' && !viaSdk) { clearTimeout(volTimer); volTimer = setTimeout(() => spotify.volume(v).catch(() => {}), 250); }
 }
 
-function stopSource(src) {
-  if (src === 'SPOTIFY') { clearInterval(spPoll); if (viaSdk && sdk) sdk.pause(); else spotify.pause().catch(() => {}); }
-  else if (src === 'YOUTUBE') { clearTimeout(ytWatch); if (ytReady) yt.pauseVideo(); }
-  else if (src === 'SOUNDCLOUD') { if (sc) sc.pause(); }
-}
+function stopSource(src) { providers[src].stop(); }
 function stopAll() { const t = current(); if (t) stopSource(t.source); }
 
 // ---- Spotify ----
@@ -398,3 +385,64 @@ export function toggleLyrics() {
   const on = !state.showLyrics; prefs.set('showLyrics', on); set({ showLyrics: on });
   if (on) loadLyrics();
 }
+
+// ======================= PROVEEDORES (uno por plataforma) =======================
+// Todos con la misma interfaz: search · handlesLink · getMetadata · play · pause · resume · seek · stop
+
+const spotifyControl = (play) => {
+  if (viaSdk && sdk) { (play ? sdk.resume() : sdk.pause()).then(() => set({ playing: play })); return; }
+  (play ? spotify.resume() : spotify.pause())
+    .then(() => { spStamp = performance.now(); spBase = state.positionMs; set({ playing: play }); if (play) startSpotifyPoll(); })
+    .catch((e) => toast(e.message));
+};
+
+export const providers = {
+  /** Spotify: Web API para buscar; suena con el reproductor oficial (dentro de la app o la app de Spotify). */
+  SPOTIFY: {
+    source: 'SPOTIFY',
+    get searchUnavailableReason() { return !spotify.isConfigured ? 'Falta el Client ID' : !spotify.isLoggedIn ? 'Falta iniciar sesión' : null; },
+    search: (q) => spotify.search(q),
+    handlesLink: (host) => host === 'open.spotify.com',
+    async getMetadata(url) {
+      const id = new URL(url).pathname.match(/track\/([A-Za-z0-9]+)/)?.[1];
+      if (!id) throw new ApiError('Solo se pueden abrir canciones de Spotify (no álbumes ni playlists)');
+      return spotify.track(id);
+    },
+    play: (t) => playSpotify(t),
+    pause: () => spotifyControl(false),
+    resume: () => spotifyControl(true),
+    seek(ms) { spBase = ms; spStamp = performance.now(); if (viaSdk && sdk) sdk.seek(ms); else spotify.seek(ms).catch(() => {}); },
+    stop() { clearInterval(spPoll); if (viaSdk && sdk) sdk.pause(); else spotify.pause().catch(() => {}); },
+  },
+  /** YouTube: Data API para buscar; suena con el reproductor oficial IFrame. */
+  YOUTUBE: {
+    source: 'YOUTUBE',
+    get searchUnavailableReason() { return youtube.isConfigured ? null : 'Falta la clave de YouTube'; },
+    search: (q) => youtube.search(q),
+    handlesLink: (host) => host === 'youtu.be' || host.endsWith('youtube.com'),
+    async getMetadata(url) {
+      const u = new URL(url);
+      const id = u.host.endsWith('youtu.be') ? u.pathname.slice(1) : (u.searchParams.get('v') || u.pathname.match(/\/(shorts|embed|live)\/([\w-]{6,})/)?.[2]);
+      if (!id) throw new ApiError('No encontré el video en ese enlace');
+      return youtube.fromId(id);
+    },
+    play: (t) => playYouTube(t),
+    pause() { if (ytReady) yt.pauseVideo(); },
+    resume() { if (ytReady) yt.playVideo(); },
+    seek(ms) { if (ytReady) yt.seekTo(ms / 1000, true); },
+    stop() { clearTimeout(ytWatch); if (ytReady) yt.pauseVideo(); },
+  },
+  /** SoundCloud: Widget API oficial por URL pública, sin claves (se busca dentro de SoundCloud). */
+  SOUNDCLOUD: {
+    source: 'SOUNDCLOUD',
+    get searchUnavailableReason() { return soundcloud.isConfigured ? null : 'Se busca dentro de SoundCloud'; },
+    search: (q) => soundcloud.search(q),
+    handlesLink: (host) => host.endsWith('soundcloud.com'),
+    getMetadata: (url) => soundcloud.fromUrl(url),
+    play: (t) => playSoundCloud(t),
+    pause() { if (sc) sc.pause(); },
+    resume() { if (sc) sc.play(); },
+    seek(ms) { if (sc) sc.seekTo(ms); },
+    stop() { if (sc) sc.pause(); },
+  },
+};

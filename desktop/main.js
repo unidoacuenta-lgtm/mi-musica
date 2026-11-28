@@ -73,6 +73,50 @@ ipcMain.on('vmp', (e) => { e.returnValue = fs.existsSync(path.join(process.resou
 ipcMain.handle('open-external', (_e, url) => openExternal(url));
 ipcMain.handle('open-spotify', () => shell.openExternal('spotify:').catch(() => {}));
 ipcMain.handle('focus', () => { if (win) { win.show(); win.focus(); } });
+// SoundCloud dentro de la app (sin claves): ventana de SoundCloud con una barra para reproducir la canción abierta aquí
+let scWin = null;
+const SC_BAR = `(() => {
+  if (window.__mmBar) return; window.__mmBar = true;
+  const bar = document.createElement('div');
+  bar.id = 'mm-bar';
+  bar.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:2147483647;display:none;gap:10px;align-items:center;' +
+    'padding:10px 12px;border-radius:999px;background:rgba(20,16,43,.92);backdrop-filter:blur(16px);box-shadow:0 12px 40px rgba(0,0,0,.5);' +
+    'font:600 14px Segoe UI,system-ui,sans-serif;color:#fff;border:1px solid rgba(255,255,255,.18)';
+  const mk = (txt, bg, act) => { const b = document.createElement('button'); b.textContent = txt;
+    b.style.cssText = 'border:0;border-radius:999px;padding:9px 16px;font:inherit;cursor:pointer;color:' + (bg ? '#fff' : '#14102B') + ';background:' + (bg || '#F5F3FF');
+    b.onclick = () => { location.href = 'http://127.0.0.1:${PORT}/sc-pick?action=' + act + '&url=' + encodeURIComponent(location.href); }; return b; };
+  bar.append(mk('▶ Reproducir en Mi Música', '#FF5500', 'play'), mk('＋ Añadir a playlist', null, 'add'));
+  document.documentElement.appendChild(bar);
+  const isTrack = () => { const s = location.pathname.split('/').filter(Boolean);
+    const r1 = ['search','discover','stream','you','upload','charts','pages','settings','notifications','messages','people','tags','popular','feed','signin','login','home','library','creators','mobile','connect','apps','for','artists','premium','go','download','explore','station','stations','playlists'];
+    const r2 = ['sets','tracks','likes','reposts','albums','popular-tracks','following','followers','comments','spotlight','toptracks'];
+    return s.length === 2 && !r1.includes(s[0]) && !r2.includes(s[1]); };
+  setInterval(() => { bar.style.display = isTrack() ? 'flex' : 'none'; }, 500);
+})();`;
+ipcMain.handle('open-soundcloud', (_e, url) => {
+  if (scWin && !scWin.isDestroyed()) { scWin.loadURL(url); scWin.show(); scWin.focus(); return; }
+  scWin = new BrowserWindow({
+    width: 1100, height: 800, title: 'SoundCloud · Mi Música', autoHideMenuBar: true, backgroundColor: '#121212',
+    icon: path.join(__dirname, 'build', 'icon.png'),
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  const inject = () => scWin && !scWin.isDestroyed() && scWin.webContents.executeJavaScript(SC_BAR).catch(() => {});
+  scWin.webContents.on('did-finish-load', inject);
+  scWin.webContents.on('did-navigate-in-page', inject);
+  scWin.webContents.on('will-navigate', (e, u) => {
+    if (u.startsWith(`http://127.0.0.1:${PORT}/sc-pick`)) {
+      e.preventDefault();
+      const q = new URL(u).searchParams;
+      const pick = { action: q.get('action'), url: q.get('url') };
+      scWin.webContents.executeJavaScript("document.querySelectorAll('audio,video').forEach(m=>m.pause())").catch(() => {});
+      if (win) { win.webContents.send('sc-pick', pick); if (pick.action === 'play') { win.show(); win.focus(); } }
+    } else if (!/^https:\/\/([a-z0-9-]+\.)*soundcloud\.com/i.test(u)) { e.preventDefault(); openExternal(u); }
+  });
+  scWin.webContents.setWindowOpenHandler(({ url: u }) => { openExternal(u); return { action: 'deny' }; });
+  scWin.on('closed', () => { scWin = null; });
+  scWin.loadURL(url);
+});
+
 // Inicio de sesión (Spotify) en una ventanita aparte: si algo falla, se cierra y la app sigue normal
 let authWin = null;
 ipcMain.handle('open-auth', (_e, url) => {
