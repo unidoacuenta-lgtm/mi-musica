@@ -159,6 +159,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     private var spWebDevice: String? = null
     private var spotifyViaWeb = false
     /** "off" | "loading" | "ready" | "failed" */
+    /** Android ahorra batería con Mi Música (puede cortar la música en segundo plano) */
+    var batteryLimited by mutableStateOf(false)
+    var batteryRestricted by mutableStateOf(false)
     var spWebState by mutableStateOf("off")
         private set
     var spWebError by mutableStateOf<String?>(null)

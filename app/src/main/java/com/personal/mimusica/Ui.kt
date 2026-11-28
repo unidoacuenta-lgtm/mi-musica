@@ -511,9 +511,35 @@ private fun highlight(text: String, typed: String) = buildAnnotatedString {
     } else withStyle(SpanStyle(color = TextMain)) { append(text) }
 }
 
+/** Aviso: Android está limitando a Mi Música por batería (corta la música en segundo plano). */
+@Composable
+private fun BatteryCard(vm: MusicViewModel, modifier: Modifier = Modifier) {
+    if (!vm.batteryLimited) return
+    val ctx = LocalContext.current
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFFFFB4A8).copy(alpha = 0.16f))
+            .border(1.dp, Color(0xFFFFB4A8).copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+            .clickable { (ctx as? MainActivity)?.askBattery() }.padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.BatteryAlert, null, tint = Color(0xFFFFB4A8))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Android está pausando Mi Música", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (vm.batteryRestricted) "Toca aquí → «Batería» → «Sin restricciones» para que la música no se corte con la pantalla apagada"
+                else "Toca aquí y elige «Permitir» para que la música no se corte con la pantalla apagada",
+                color = TextDim, fontSize = 12.5.sp,
+            )
+        }
+    }
+}
+
 @Composable
 private fun HomeEmpty(vm: MusicViewModel, onSettings: () -> Unit, top: Dp) {
     LazyColumn(contentPadding = PaddingValues(top = top + 6.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (vm.batteryLimited) item { BatteryCard(vm, Modifier.padding(horizontal = 16.dp)) }
         // ---- Para ti ----
         item {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2025,6 +2051,7 @@ private fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit, onEq: () -> U
     Column(Modifier.fillMaxSize()) {
         TopBar("Ajustes", onBack) {}
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (vm.batteryLimited) item { BatteryCard(vm) }
             item {
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))

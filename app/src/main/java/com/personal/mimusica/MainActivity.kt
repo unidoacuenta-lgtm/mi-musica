@@ -64,6 +64,10 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             snapshotFlow { vm.videoSlot.bounds }.collect { placeVideo(it) }
         }
+        // Mientras algo suena, los reproductores siguen activos; en pausa y con la app cerrada se duermen (ahorra batería)
+        lifecycleScope.launch {
+            snapshotFlow { vm.isPlaying }.collect { if (it) runCatching { ytPlayer.webView.resumeTimers() } }
+        }
         lifecycleScope.launch {
             snapshotFlow { vm.ytAuthIntent }.collect { pi ->
                 if (pi != null) runCatching {
@@ -85,6 +89,43 @@ class MainActivity : ComponentActivity() {
         v.translationX = if (show) b!!.left else 0f
         v.translationY = if (show) b!!.top else 0f
         v.translationZ = if (show) 100f else -100f   // encima o detrás de la interfaz
+    }
+
+    override fun onStart() {
+        super.onStart()
+        runCatching { ytPlayer.webView.resumeTimers() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!vm.isPlaying && !isChangingConfigurations) runCatching { ytPlayer.webView.pauseTimers() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkBattery()
+    }
+
+    /** ¿Android limita a Mi Música en segundo plano? (corta la música con la pantalla apagada) */
+    private fun checkBattery() {
+        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        val optimized = !pm.isIgnoringBatteryOptimizations(packageName)
+        val restricted = android.os.Build.VERSION.SDK_INT >= 28 && am.isBackgroundRestricted
+        vm.batteryLimited = optimized || restricted
+        vm.batteryRestricted = restricted
+    }
+
+    /** Abre el permiso de Android para que la música no se corte en segundo plano. */
+    fun askBattery() {
+        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        val uri = android.net.Uri.parse("package:$packageName")
+        val intent = if (!vm.batteryRestricted && !pm.isIgnoringBatteryOptimizations(packageName))
+            Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, uri)
+        else Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
+        runCatching { startActivity(intent) }
+            .onFailure { runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)) } }
+        if (vm.batteryRestricted) vm.message = "En «Batería» elige «Sin restricciones»"
     }
 
     override fun onNewIntent(intent: Intent) {
