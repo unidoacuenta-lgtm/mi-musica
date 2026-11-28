@@ -63,9 +63,19 @@ class PlaybackService : Service() {
 
     private val vm get() = controller?.get()
 
+    // Audífonos/bocina Bluetooth desconectados (o se quitan los audífonos con cable): pausar, como cualquier reproductor
+    private val noisy = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context?, i: Intent?) {
+            if (i?.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY) vm?.let { if (it.isPlaying) it.togglePlay() }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
+        androidx.core.content.ContextCompat.registerReceiver(this, noisy,
+            android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "Reproducción", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
@@ -185,6 +195,7 @@ class PlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(noisy) }
         instance = null
         scope.cancel()
         session.release()
