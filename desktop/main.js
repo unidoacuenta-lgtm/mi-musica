@@ -69,6 +69,8 @@ function openExternal(url) {
 // ---------- puente con la interfaz ----------
 ipcMain.on('hostname', (e) => { e.returnValue = os.hostname(); });
 ipcMain.on('version', (e) => { e.returnValue = app.getVersion(); });
+let wvError = null;
+ipcMain.on('wv', (e) => { let st = null; try { st = components ? components.status() : null; } catch {} e.returnValue = { error: wvError, status: st }; });
 ipcMain.on('vmp', (e) => { e.returnValue = fs.existsSync(path.join(process.resourcesPath || '', 'vmp-signed.txt')); });
 ipcMain.handle('open-external', (_e, url) => openExternal(url));
 ipcMain.handle('open-spotify', () => shell.openExternal('spotify:').catch(() => {}));
@@ -165,7 +167,9 @@ ipcMain.handle('install-update', () => autoUpdater.quitAndInstall(true, true));
 
 app.whenReady().then(async () => {
   // Widevine (protección de Spotify): se descarga/actualiza sola la primera vez
-  try { if (components) await components.whenReady(); } catch (e) { console.error('Widevine no disponible', e); }
+  try { if (components) await components.whenReady(); } catch (e) { console.error('Widevine no disponible', e); wvError = String(e && e.message || e); }
+  // Identificarse como Chrome normal (sin «Electron/…» ni el nombre de la app), como lo ve Spotify en el navegador
+  app.userAgentFallback = app.userAgentFallback.replace(/\s(Electron|MiMusica|mi-musica|mimusica)\/\S+/gi, '');
   try { await startServer(); } catch (e) { console.error('No se pudo abrir el puerto', PORT, e); }
   // YouTube exige que el reproductor incrustado se identifique con la dirección de una app (no "127.0.0.1"):
   // usamos la misma identidad que la app del teléfono.

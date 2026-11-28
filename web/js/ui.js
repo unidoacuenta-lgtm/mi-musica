@@ -6,6 +6,22 @@ import * as C from './controller.js';
 import { look, saveLook, resetLook, applyLook, GRADIENTS, SWATCHES, EFFECTS, setPhotoFile, setPhotoUrl, hsvToHex, hexA } from './look.js';
 
 const desk = window.mimusica || null;
+// ¿El motor puede descifrar el audio protegido de Spotify? (Widevine)
+let widevine = null;
+(async () => {
+  await null;
+  try {
+    if (!navigator.requestMediaKeySystemAccess) throw new Error('este motor no tiene DRM');
+    const acc = await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{ initDataTypes: ['cenc'], audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }] }]);
+    await acc.createMediaKeys();
+    widevine = true;
+  } catch (e) {
+    let extra = '';
+    try { const w = desk?.widevine?.(); if (w) extra = ' · ' + (w.error || JSON.stringify(w.status)); } catch {}
+    widevine = 'no disponible (' + (e.message || e.name) + ')' + extra;
+  }
+  settingsVersion++; set({});
+})();
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -259,7 +275,8 @@ function viewSettings() {
       <p>${state.spotifySdk === 'ready' ? '<span class="ok">✔ Spotify suena dentro de Mi Música</span>'
         : state.spotifySdk === 'loading' ? 'Preparando el reproductor de Spotify…'
         : state.spotifySdkError ? '⚠ ' + esc(state.spotifySdkError) : prefs.get('spInApp', true) ? 'Inicia sesión para activarlo' : 'Se usa la app de Spotify de la PC'}</p>
-      <p>Versión del motor: ${desk?.vmp ? '<span class="ok">firmada ✔</span>' : 'sin firma de castLabs (Spotify puede rechazar el reproductor interno)'}</p>
+      <p>Versión del motor: ${desk?.vmp ? '<span class="ok">firmada ✔</span>' : 'sin firma de castLabs (Spotify puede rechazar el reproductor interno)'}${desk?.version ? ` · app ${esc(desk.version)}` : ''}</p>
+      <p>Widevine (DRM de Spotify): ${widevine === null ? 'revisando…' : widevine === true ? '<span class="ok">funciona ✔</span>' : '⚠ ' + esc(widevine)}</p>
     </div>
     <div class="glass card sc"><h3>${dot('YOUTUBE')} YouTube</h3><p>Pega la misma clave de API que usas en el teléfono (Google Cloud).</p>
       ${link('Abrir credenciales de Google Cloud', 'https://console.cloud.google.com/apis/credentials', '#FF0033')}

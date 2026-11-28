@@ -168,8 +168,8 @@ export const spotify = {
     throw new ApiError('No encuentro la app de Spotify. Instálala en tu PC (spotify.com/download), ábrela una vez y vuelve a intentarlo');
   },
   /** Reproduce en un dispositivo concreto (el reproductor de Spotify dentro de Mi Música). */
-  async playOn(deviceId, uri) {
-    const go = () => this.api(`/me/player/play?device_id=${deviceId}`, { method: 'PUT', body: JSON.stringify({ uris: [uri] }) });
+  async playOn(deviceId, uri, positionMs = 0) {
+    const go = () => this.api(`/me/player/play?device_id=${deviceId}`, { method: 'PUT', body: JSON.stringify({ uris: [uri], position_ms: Math.max(0, Math.round(positionMs)) }) });
     try { await go(); } catch (e) {
       if (!/404/.test(e.message)) throw e;
       await this.api('/me/player', { method: 'PUT', body: JSON.stringify({ device_ids: [deviceId], play: false }) }).catch(() => {});

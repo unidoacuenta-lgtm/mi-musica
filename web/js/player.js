@@ -251,7 +251,7 @@ export function initSpotifySdk() {
     sdk.addListener('initialization_error', ({ message }) => fail('Este equipo no puede reproducir Spotify dentro de la app (' + message + '). Se usará la app de Spotify'));
     sdk.addListener('authentication_error', () => fail('Vuelve a iniciar sesión en Spotify (Ajustes) para dar el permiso de reproducir dentro de Mi Música', true));
     sdk.addListener('account_error', () => fail('Reproducir dentro de Mi Música requiere Spotify Premium'));
-    sdk.addListener('playback_error', ({ message }) => { if (viaSdk) sdkFallback(message); });
+    sdk.addListener('playback_error', ({ message }) => { console.warn('Spotify playback_error', message, 'pos', state.positionMs); if (viaSdk) sdkFallback(`${message} en el segundo ${Math.round(state.positionMs / 1000)}`); });
     sdk.addListener('player_state_changed', onSdkState);
     sdk.connect().then((ok) => { if (!ok) fail('Spotify no aceptó conectar el reproductor interno'); });
     // Si en 15 s no quedó listo, decimos por qué en vez de quedarnos esperando
@@ -417,8 +417,22 @@ export function toggleLyrics() {
 // ======================= PROVEEDORES (uno por plataforma) =======================
 // Todos con la misma interfaz: search · handlesLink · getMetadata · play · pause · resume · seek · stop
 
-const spotifyControl = (play) => {
+const spotifyControl = async (play) => {
   if (viaSdk && sdk) { (play ? sdk.resume() : sdk.pause()).then(() => set({ playing: play })); return; }
+  // Con el modo «dentro de Mi Música», reanudar = volver a arrancar la canción aquí en el mismo segundo
+  if (prefs.get('spInApp', true)) {
+    if (!play) { set({ playing: false }); return; }
+    const t = current(); if (!t) return;
+    sdkRejected = false;
+    if (!(await waitSdk())) { toast('Spotify no pudo sonar dentro de Mi Música: ' + (state.spotifySdkError || 'el reproductor interno no está listo'), 9000); return; }
+    try {
+      sdk.activateElement?.();
+      await spotify.playOn(sdkDevice, t.ref, state.positionMs);
+      viaSdk = true; sdkConfirmed = false; spBase = state.positionMs; spStamp = performance.now();
+      set({ playing: true });
+    } catch (e) { toast(e.message); }
+    return;
+  }
   (play ? spotify.resume() : spotify.pause())
     .then(() => { spStamp = performance.now(); spBase = state.positionMs; set({ playing: play }); if (play) startSpotifyPoll(); })
     .catch((e) => toast(e.message));
@@ -439,8 +453,8 @@ export const providers = {
     play: (t) => playSpotify(t),
     pause: () => spotifyControl(false),
     resume: () => spotifyControl(true),
-    seek(ms) { spBase = ms; spStamp = performance.now(); if (viaSdk && sdk) sdk.seek(ms); else spotify.seek(ms).catch(() => {}); },
-    stop() { clearInterval(spPoll); if (viaSdk && sdk) sdk.pause(); else spotify.pause().catch(() => {}); },
+    seek(ms) { spBase = ms; spStamp = performance.now(); if (viaSdk && sdk) sdk.seek(ms); else if (!prefs.get('spInApp', true)) spotify.seek(ms).catch(() => {}); },
+    stop() { clearInterval(spPoll); if (viaSdk && sdk) sdk.pause(); else if (!prefs.get('spInApp', true)) spotify.pause().catch(() => {}); },
   },
   /** YouTube: Data API para buscar; suena con el reproductor oficial IFrame. */
   YOUTUBE: {
