@@ -161,6 +161,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     /** "off" | "loading" | "ready" | "failed" */
     /** Android ahorra batería con Mi Música (puede cortar la música en segundo plano) */
     var batteryLimited by mutableStateOf(false)
+    /** La app está en pantalla (si no, se consulta menos seguido para ahorrar batería) */
+    @Volatile var appVisible = true
     var batteryRestricted by mutableStateOf(false)
     var spWebState by mutableStateOf("off")
         private set
@@ -694,7 +696,14 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
                         lastProgress = st.progressMs; lastDuration = st.durationMs
                     }
                 }
-                delay(1000)
+                // En pantalla: cada segundo (barra fluida). Fuera de la app: solo cerca del final de la canción
+                val remaining = if (lastDuration > 0) lastDuration - lastProgress else 0L
+                delay(when {
+                    appVisible -> 1000L
+                    st?.playing == false -> 15_000L
+                    remaining > 0 -> (remaining - 2500).coerceIn(1000L, 20_000L)
+                    else -> 10_000L
+                })
             }
         }
     }

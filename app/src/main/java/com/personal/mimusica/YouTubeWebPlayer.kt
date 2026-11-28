@@ -98,7 +98,7 @@ class YouTubeWebPlayer(context: Context, private val listener: Listener) {
                   if (!player || !player.getCurrentTime) return;
                   var t = Math.floor(player.getCurrentTime() * 1000);
                   if (t !== lastSent) { lastSent = t; Android.progress(t); }
-                }, 500);
+                }, 1000);
               }
               function load(id) { if (player && player.loadVideoById) player.loadVideoById(id); else pending = id; }
               function play() { if (player && player.playVideo) player.playVideo(); }

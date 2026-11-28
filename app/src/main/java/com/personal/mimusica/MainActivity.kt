@@ -93,11 +93,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        vm.appVisible = true
         runCatching { ytPlayer.webView.resumeTimers() }
     }
 
     override fun onStop() {
         super.onStop()
+        vm.appVisible = false
         if (!vm.isPlaying && !isChangingConfigurations) runCatching { ytPlayer.webView.pauseTimers() }
     }
 
