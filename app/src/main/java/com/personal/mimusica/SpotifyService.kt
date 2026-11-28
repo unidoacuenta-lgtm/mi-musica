@@ -185,6 +185,10 @@ class SpotifyService(private val context: Context, private val prefs: Prefs) {
     suspend fun topArtists(): List<ArtistInfo> =
         getLimited("/me/top/artists?time_range=medium_term", 10).getJSONArray("items").mapObjects(::artistOf)
 
+    /** Tus canciones más escuchadas en Spotify: short_term (≈4 semanas), medium_term (≈6 meses), long_term (años). */
+    suspend fun topTracks(range: String): List<Track> =
+        getLimited("/me/top/tracks?time_range=$range", 30).getJSONArray("items").mapObjects { playable(toTrack(it)) }
+
     /** Lo último que escuchaste en Spotify (en cualquier dispositivo). */
     suspend fun recentlyPlayed(): List<Track> =
         getLimited("/me/player/recently-played", 20).getJSONArray("items")

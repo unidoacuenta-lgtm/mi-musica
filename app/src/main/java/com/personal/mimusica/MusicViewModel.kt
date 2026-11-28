@@ -448,9 +448,32 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
 
     // ================= Reproducción =================
 
+    /** Vigila que la canción avance a la siguiente aunque el reproductor no avise que terminó. */
+    private var endWatch: Job? = null
+    private var userPaused = false
+    private fun watchEnd(ref: String) {
+        endWatch?.cancel()
+        endWatch = viewModelScope.launch {
+            var atEndFor = 0
+            while (isActive && current?.ref == ref) {
+                delay(2000)
+                if (userPaused || busy) { atEndFor = 0; continue }
+                val d = durationMs
+                if (d > 0 && positionMs >= d - 1500) atEndFor++ else atEndFor = 0
+                if (atEndFor >= 3) { onTrackEnded(); break }
+            }
+        }
+    }
+
+    /** Despierta los reproductores web (se duermen en pausa con la app cerrada para ahorrar batería). */
+    private fun wakePlayers() { runCatching { ytPlayer?.webView?.resumeTimers() } }
+
     fun playIndex(i: Int) {
         val t = queue.getOrNull(i) ?: return
         val prev = current
+        wakePlayers()
+        userPaused = false
+        watchEnd(t.ref)
         index = i
         positionMs = 0; durationMs = t.durationMs; isPlaying = false
         playLog.add(t)
@@ -463,7 +486,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     fun togglePlay() {
         val t = current ?: return
         val p = providers.getValue(t.source)
-        if (isPlaying) p.pause() else p.resume()
+        wakePlayers()
+        if (isPlaying) { userPaused = true; p.pause() } else { userPaused = false; p.resume() }
     }
 
     fun seek(ms: Long) {

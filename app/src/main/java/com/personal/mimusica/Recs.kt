@@ -8,6 +8,28 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 
+/** Géneros y momentos que rotan cada día en "Para ti" (título → búsqueda en Spotify). */
+private val MOODS = listOf(
+    "Corridos tumbados" to "genre:\"corrido\"",
+    "Reggaetón" to "genre:\"reggaeton\"",
+    "Trap latino" to "genre:\"trap latino\"",
+    "Regional mexicano" to "genre:\"musica mexicana\"",
+    "Pop en español" to "genre:\"latin pop\"",
+    "Rock en español" to "genre:\"rock en espanol\"",
+    "R&B" to "genre:\"r&b\"",
+    "Rap en español" to "genre:\"rap latina\"",
+    "Banda" to "genre:\"banda\"",
+    "Cumbia" to "genre:\"cumbia\"",
+    "Para relajarte" to "genre:\"lo-fi\"",
+    "Para entrenar" to "workout",
+    "Fiesta" to "genre:\"dance pop\"",
+    "Pop" to "genre:\"pop\"",
+    "Hip hop" to "genre:\"hip hop\"",
+    "Sad" to "sad",
+    "Indie" to "genre:\"indie\"",
+    "Electrónica" to "genre:\"edm\"",
+)
+
 /** Una fila de "Para ti". */
 data class RecSection(val id: String, val title: String, val subtitle: String?, val tracks: List<Track>)
 
@@ -39,6 +61,24 @@ class PlayLog(context: Context) {
         }
         val text = arr.toString()
         Thread { runCatching { file.writeText(text) } }.start()
+    }
+
+    /** Tus canciones más repetidas en Mi Música. */
+    @Synchronized
+    fun mostPlayed(n: Int): List<Track> {
+        val count = mutableMapOf<String, Int>(); val first = mutableMapOf<String, Track>()
+        entries.forEach { (_, t) -> val k = Merge.key(t); count[k] = (count[k] ?: 0) + 1; first.putIfAbsent(k, t) }
+        return count.entries.filter { it.value >= 2 }.sortedByDescending { it.value }.take(n).mapNotNull { first[it.key] }
+    }
+
+    /** Canciones que te gustaban hace tiempo y ya no pones (más de 2 semanas). */
+    @Synchronized
+    fun forgotten(n: Int): List<Track> {
+        val cut = System.currentTimeMillis() - 14L * 86_400_000
+        val recentKeys = entries.filter { it.first >= cut }.map { Merge.key(it.second) }.toSet()
+        val count = mutableMapOf<String, Int>(); val first = mutableMapOf<String, Track>()
+        entries.filter { it.first < cut }.forEach { (_, t) -> val k = Merge.key(t); if (k !in recentKeys) { count[k] = (count[k] ?: 0) + 1; first.putIfAbsent(k, t) } }
+        return count.entries.sortedByDescending { it.value }.take(n).mapNotNull { first[it.key] }
     }
 
     @Synchronized fun recentKeys(n: Int): Set<String> = entries.take(n).map { Merge.key(it.second) }.toSet()
@@ -211,6 +251,40 @@ class Recommender(
             RecSection("trending", "Tendencias en YouTube", "Lo más escuchado ahora en tu país", list)
         }
 
+        // Tus favoritas según Spotify
+        val topShortJob = async { if (!sp) emptyList() else runCatching { spotify.topTracks("short_term") }.getOrDefault(emptyList()) }
+        val topLongJob = async { if (!sp) emptyList() else runCatching { spotify.topTracks("long_term") }.getOrDefault(emptyList()) }
+        val likesJob = async { if (!sp) emptyList() else runCatching { spotify.likedTracks(250) }.getOrDefault(emptyList()).shuffled().take(20) }
+
+        // Géneros y estados de ánimo: primero los tuyos, luego otros que cambian cada día
+        val day = (System.currentTimeMillis() / 86_400_000).toInt()
+        val moodJob = async {
+            if (!sp) return@async emptyList<RecSection>()
+            val yours = runCatching { spTop.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
+                .getOrDefault(emptyList()).drop(2).take(2)
+            val rotating = MOODS.shuffled(java.util.Random(day.toLong())).take(5)
+            (yours.map { it.replaceFirstChar { c -> c.titlecase() } to "genre:\"$it\"" } + rotating).take(6).map { (title, q) ->
+                async {
+                    val list = runCatching { spotify.search(q) }.getOrDefault(emptyList()).shuffled(java.util.Random(day.toLong()))
+                    RecSection("mood-$title", title, "Para hoy", list)
+                }
+            }.map { it.await() }
+        }
+        val newJob = async {
+            if (!sp) return@async null
+            val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+            val g = spTop.flatMap { it.genres }.firstOrNull()
+            val list = runCatching { spotify.search(if (g != null) "year:$year genre:\"$g\"" else "year:$year") }.getOrDefault(emptyList())
+            RecSection("new", "Lo nuevo de $year", "Estrenos de este año" + (g?.let { " · $it" } ?: ""), fresh(list))
+        }
+        val trendWorldJob = async {
+            if (!yt) return@async null
+            val region = Locale.getDefault().country.ifBlank { "MX" }
+            if (region == "US") return@async null
+            RecSection("trending-us", "Tendencias en EE. UU.", "Lo más escuchado en Estados Unidos",
+                runCatching { youtube.trending("US") }.getOrDefault(emptyList()))
+        }
+
         // Orden de las filas
         val out = mutableListOf<RecSection>()
         val recentMine = log.recent(15)
@@ -218,20 +292,38 @@ class Recommender(
         val spRecent = spRecentJob.await().filter { r -> recentMine.none { it.ref == r.ref } }
         if (spRecent.isNotEmpty()) out += RecSection("sp-recent", "Reciente en Spotify", "Lo último que pusiste en Spotify", spRecent)
 
+        val topShort = topShortJob.await()
+        if (topShort.isNotEmpty()) out += RecSection("fav-month", "Tus favoritas del mes", "Lo que más has escuchado últimamente", topShort)
+        val mine = log.mostPlayed(20)
+        if (mine.size >= 3) out += RecSection("most-played", "Tus repetidas", "Las que más pones en Mi Música", mine)
+
         val more = moreJobs.map { it.await() }
         val genres = genreJob.await()
+        val moods = moodJob.await()
+        // Mezcla de tus artistas: un poco de cada uno
+        val mix = more.flatMap { it.tracks.take(5) }.shuffled()
+        if (mix.size >= 6) out += RecSection("mix", "Mezcla para ti", "Tus artistas, revueltos", mix)
         more.getOrNull(0)?.let { out += it }
+        newJob.await()?.let { out += it }
         genres.getOrNull(0)?.let { out += it }
+        moods.getOrNull(0)?.let { out += it }
+        likesJob.await().let { if (it.size >= 3) out += RecSection("likes", "De tus me gusta", "Para volver a escucharlas", it) }
         scJob.await()?.let { out += it }
         more.getOrNull(1)?.let { out += it }
+        moods.getOrNull(1)?.let { out += it }
         trendJob.await()?.let { out += it }
+        topLongJob.await().let { if (it.isNotEmpty()) out += RecSection("classics", "Tus clásicas", "Las que llevas años escuchando", it) }
         genres.getOrNull(1)?.let { out += it }
+        moods.getOrNull(2)?.let { out += it }
+        log.forgotten(15).let { if (it.size >= 3) out += RecSection("forgotten", "Hace mucho no las pones", "Tus favoritas de antes", it) }
         more.drop(2).forEach { out += it }
+        moods.drop(3).forEach { out += it }
+        trendWorldJob.await()?.let { out += it }
 
         // Sin repetir la misma canción en varias filas de descubrimiento, y sin filas casi vacías
         val seen = mutableSetOf<String>()
         out.map { s ->
-            if (s.id == "recent" || s.id == "sp-recent") s
+            if (s.id in setOf("recent", "sp-recent", "fav-month", "most-played", "likes", "classics", "forgotten")) s
             else s.copy(tracks = s.tracks.filter { seen.add(Merge.key(it)) }.take(15))
         }.filter { it.tracks.size >= 3 }
     }
