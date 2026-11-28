@@ -32,7 +32,8 @@ data class Suggestion(val kind: Kind, val text: String, val subtitle: String? = 
     enum class Kind { HISTORY, ARTIST, TRACK, QUERY }
 }
 
-class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer.Listener, YouTubeWebPlayer.Listener {
+class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer.Listener, YouTubeWebPlayer.Listener,
+    SpotifyWebPlayer.Listener {
 
     val prefs = Prefs(app)
     val spotify = SpotifyService(app, prefs)
@@ -149,6 +150,17 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
 
     // Reproductores incrustados (los crea la Activity)
     var scPlayer: SoundCloudPlayer? = null
+    /** Reproductor oficial de Spotify dentro de la app (lo crea la Activity). */
+    var spWeb: SpotifyWebPlayer? = null
+    private var spWebDevice: String? = null
+    private var spotifyViaWeb = false
+    /** "off" | "loading" | "ready" | "failed" */
+    var spWebState by mutableStateOf("off")
+        private set
+    var spWebError by mutableStateOf<String?>(null)
+        private set
+    /** true si Spotify suena por la app de Spotify (para no duplicar controles en la notificación) */
+    val spotifyExternal: Boolean get() = current?.source == Source.SPOTIFY && !spotifyViaWeb
     var ytPlayer: YouTubeWebPlayer? = null
     private var ytWatchdog: Job? = null
     private var spotifyPoll: Job? = null
@@ -496,11 +508,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         when (t.source) {
             Source.SPOTIFY -> viewModelScope.launch {
                 runCatching {
-                    if (spotifyViaRemote) { if (play) spotifyRemote.resume() else spotifyRemote.pause() }
+                    if (spotifyViaWeb) { if (play) spWeb?.resume() else spWeb?.pause() }
+                    else if (spotifyViaRemote) { if (play) spotifyRemote.resume() else spotifyRemote.pause() }
                     else { if (play) spotify.resume() else spotify.pause() }
                 }.onSuccess {
                     isPlaying = play
-                    if (!spotifyViaRemote && play) startSpotifyPoll()
+                    if (!spotifyViaRemote && !spotifyViaWeb && play) startSpotifyPoll()
                 }.onFailure { message = if (spotifyViaRemote) spotifyRemote.explain(it) else it.message }
             }
             Source.YOUTUBE -> ytPlayer?.let { if (play) it.play() else it.pause() }
@@ -514,7 +527,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         positionMs = ms
         when (t.source) {
             Source.SPOTIFY -> viewModelScope.launch {
-                runCatching { if (spotifyViaRemote) spotifyRemote.seek(ms) else spotify.seek(ms) }
+                runCatching { if (spotifyViaWeb) spWeb?.seek(ms) else if (spotifyViaRemote) spotifyRemote.seek(ms) else spotify.seek(ms) }
                 spBase = ms; spStamp = SystemClock.elapsedRealtime()
             }
             Source.YOUTUBE -> ytPlayer?.seek(ms)
@@ -527,7 +540,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         when (s) {
             Source.SPOTIFY -> {
                 spotifyPoll?.cancel(); spotifyTicker?.cancel()
-                viewModelScope.launch { runCatching { if (spotifyViaRemote) spotifyRemote.pause() else spotify.pause() } }
+                if (spotifyViaWeb) spWeb?.pause()
+                else viewModelScope.launch { runCatching { if (spotifyViaRemote) spotifyRemote.pause() else spotify.pause() } }
             }
             Source.YOUTUBE -> { ytWatchdog?.cancel(); ytPlayer?.pause() }
             Source.SOUNDCLOUD -> scPlayer?.stop()
@@ -546,6 +560,20 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     private fun playSpotify(t: Track) = viewModelScope.launch {
         busy = true
         spConfirmed = false
+        // 1º reproductor oficial dentro de Mi Música (no abre la app de Spotify)
+        val dev = spWebDevice
+        if (prefs.spotifyInApp && spWebState == "ready" && dev != null) {
+            val r = runCatching { spWeb?.activate(); spotify.playOn(dev, t.ref) }
+            if (r.isSuccess) {
+                spotifyViaWeb = true; spotifyViaRemote = false
+                isPlaying = true; errorStreak = 0
+                spBase = 0; spStamp = SystemClock.elapsedRealtime()
+                startSpotifyTicker()
+                busy = false
+                return@launch
+            }
+        }
+        spotifyViaWeb = false
         val remoteResult = if (prefs.spotifyClientId.isNotBlank()) runCatching { spotifyRemote.play(t.ref) } else null
         if (remoteResult?.isSuccess == true) {
             spotifyViaRemote = true; spotifyRemoteOk = true
@@ -682,6 +710,55 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         queue.indexOfFirst { it.ref == t.ref }.takeIf { it >= 0 }?.let { removeFromQueue(it) }
         library.delete(t)
         results[Source.LOCAL]?.let { list -> results[Source.LOCAL] = list.filterNot { it.ref == t.ref } }
+    }
+
+    // ---------- Spotify dentro de la app ----------
+
+    fun initSpotifyWeb() {
+        val w = spWeb ?: return
+        if (!prefs.spotifyInApp || !spotify.isConfigured || !spotify.isLoggedIn) return
+        if (spWebState == "loading" || spWebState == "ready") return
+        spWebState = "loading"; spWebError = null
+        w.start("Mi Música (teléfono)")
+    }
+
+    fun setSpotifyInApp(on: Boolean) {
+        prefs.spotifyInApp = on
+        if (on) { if (spWebState == "failed") spWebState = "off"; initSpotifyWeb() }
+    }
+
+    suspend fun spotifyToken(): String? = runCatching { spotify.accessToken() }.getOrNull()
+
+    override fun onSpWebReady(deviceId: String) { spWebDevice = deviceId; spWebState = "ready"; spWebError = null }
+    override fun onSpWebNotReady() { spWebDevice = null }
+    override fun onSpWebError(kind: String, message: String) {
+        when (kind) {
+            "playback" -> if (spotifyViaWeb && current?.source == Source.SPOTIFY) this.message = "Spotify: $message"
+            else -> {
+                spWebDevice = null; spWebState = "failed"
+                spWebError = when (kind) {
+                    "auth" -> { spotifyNeedsRelogin = true; "Vuelve a iniciar sesión en Spotify para dar el permiso de reproducir dentro de Mi Música" }
+                    "account" -> "Reproducir dentro de Mi Música requiere Spotify Premium"
+                    else -> "Tu teléfono no permite el reproductor de Spotify dentro de la app ($message). Se usa la app de Spotify"
+                }
+            }
+        }
+    }
+    override fun onSpWebState(state: org.json.JSONObject?) {
+        val t = current ?: return
+        if (state == null || t.source != Source.SPOTIFY || !spotifyViaWeb) return
+        val uri = state.optString("uri"); val linked = state.optString("linked")
+        val ours = uri == t.ref || linked == t.ref
+        val nearEnd = durationMs > 0 && positionMs >= durationMs - 4000
+        if (!ours) { if (spConfirmed && nearEnd) { spConfirmed = false; onTrackEnded() }; return }
+        val paused = state.optBoolean("paused"); val pos = state.optLong("position")
+        val prev = state.optJSONArray("prev")
+        val inPrev = prev != null && (0 until prev.length()).any { prev.optString(it) == t.ref }
+        if (spConfirmed && paused && pos == 0L && (nearEnd || inPrev)) { spConfirmed = false; onTrackEnded(); return }
+        spConfirmed = true
+        isPlaying = !paused
+        spBase = pos; spStamp = SystemClock.elapsedRealtime(); positionMs = pos
+        state.optLong("duration").takeIf { it > 0 }?.let { durationMs = it }
     }
 
     // ---------- YouTube ----------
@@ -936,6 +1013,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
             runCatching { spotify.handleRedirect(uri) }
                 .onSuccess {
                     spotifyLoggedIn = true; spotifyNeedsRelogin = false; libraryNeedsSpotifyRelogin = false
+                    if (spWebState == "failed") spWebState = "off"
+                    initSpotifyWeb()
                     message = "Spotify conectado ✔"; loadRecs(); loadLibrary(force = true)
                 }
                 .onFailure { message = it.message }

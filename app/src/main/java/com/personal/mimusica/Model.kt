@@ -171,6 +171,11 @@ class Prefs(context: Context) {
         get() = p.getString("look", "")!!
         set(v) = p.edit().putString("look", v).apply()
 
+    /** Reproducir Spotify dentro de Mi Música (sin abrir la app de Spotify). */
+    var spotifyInApp: Boolean
+        get() = p.getBoolean("sp_inapp", true)
+        set(v) = p.edit().putBoolean("sp_inapp", v).apply()
+
     var history: List<String>
         get() = p.getString("history", "")!!.split('\n').filter { it.isNotBlank() }
         set(v) = p.edit().putString("history", v.take(12).joinToString("\n")).apply()

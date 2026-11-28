@@ -20,6 +20,7 @@ class MainActivity : ComponentActivity() {
     private val vm: MusicViewModel by viewModels()
     private lateinit var ytPlayer: YouTubeWebPlayer
     private lateinit var scPlayer: SoundCloudPlayer
+    private lateinit var spWeb: SpotifyWebPlayer
 
     // Ventana de Google para conectar YouTube (me gusta y playlists)
     private val ytAuthLauncher = registerForActivityResult(
@@ -38,6 +39,9 @@ class MainActivity : ComponentActivity() {
         vm.ytPlayer = ytPlayer
         scPlayer = SoundCloudPlayer(this, vm)
         vm.scPlayer = scPlayer
+        spWeb = SpotifyWebPlayer(this, vm) { vm.spotifyToken() }
+        vm.spWeb = spWeb
+        vm.initSpotifyWeb()
 
         // Permiso para mostrar los controles en la notificación (Android 13+)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -47,7 +51,7 @@ class MainActivity : ComponentActivity() {
         }
 
         handleIntent(intent)
-        setContent { MiMusicaApp(vm, scPlayer.webView) }
+        setContent { MiMusicaApp(vm, scPlayer.webView, spWeb.webView) }
 
         // El reproductor de YouTube es una vista normal de Android (no va dentro de Compose):
         // - escondido DETRÁS de la interfaz mientras no se ve el video (sigue sonando)
@@ -104,6 +108,7 @@ class MainActivity : ComponentActivity() {
         (ytPlayer.webView.parent as? android.view.ViewGroup)?.removeView(ytPlayer.webView)
         ytPlayer.webView.destroy()
         scPlayer.webView.destroy()
+        spWeb.webView.destroy()
         super.onDestroy()
     }
 }

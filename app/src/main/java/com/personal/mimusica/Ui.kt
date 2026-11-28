@@ -151,7 +151,7 @@ private val TOP_LEVEL = setOf(Screen.HOME, Screen.PLAYLISTS, Screen.LIBRARY, Scr
 // ======================= App =======================
 
 @Composable
-fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean = false) {
+fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, initialExpanded: Boolean = false) {
     MaterialTheme(colorScheme = AppColors.copy(primary = Accent)) {
         val stack = remember { mutableStateListOf(Screen.HOME) }
         val screen = stack.last()
@@ -187,6 +187,9 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, initialExpanded: Boolean
 
             // WebView invisible del widget de SoundCloud
             AndroidView(factory = { scWebView.also { (it.parent as? ViewGroup)?.removeView(it) } },
+                modifier = Modifier.size(1.dp).alpha(0f))
+            // Reproductor oficial de Spotify dentro de la app (invisible)
+            AndroidView(factory = { spWebView.also { (it.parent as? ViewGroup)?.removeView(it) } },
                 modifier = Modifier.size(1.dp).alpha(0f))
 
             Column(Modifier.fillMaxSize().then(blurMod).systemBarsPadding()) {
@@ -1962,7 +1965,28 @@ private fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit, onEq: () -> U
                             shape = CircleShape, modifier = Modifier.fillMaxWidth(),
                         ) { Text("Iniciar sesión con Spotify", fontWeight = FontWeight.SemiBold) }
                     }
-                    Steps("5. Autoriza en la app de Spotify (para que suene aunque Spotify esté cerrado). Spotify te pedirá «Aceptar»:")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Reproducir dentro de Mi Música", color = TextMain)
+                            Text("Sin abrir la app de Spotify (experimental en teléfono)", color = TextFaint, fontSize = 12.sp)
+                        }
+                        var inApp by remember { mutableStateOf(p.spotifyInApp) }
+                        Switch(inApp, { inApp = it; vm.setSpotifyInApp(it) },
+                            colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Color.White))
+                    }
+                    Text(
+                        when {
+                            vm.spWebState == "ready" -> "✔ Spotify suena dentro de Mi Música"
+                            vm.spWebState == "loading" -> "Preparando el reproductor de Spotify…"
+                            vm.spWebError != null -> "⚠ ${vm.spWebError}"
+                            p.spotifyInApp && vm.spotifyLoggedIn -> "Vuelve a iniciar sesión en Spotify para activarlo"
+                            p.spotifyInApp -> "Inicia sesión para activarlo"
+                            else -> "Se usa la app de Spotify"
+                        },
+                        color = if (vm.spWebState == "ready") Color(0xFF7CF0A8) else if (vm.spWebError != null) Color(0xFFFFB4A8) else TextFaint, fontSize = 12.sp,
+                    )
+                    if (vm.spotifyLoggedIn) TextButton(onClick = vm::spotifyRelogin) { Text("Volver a iniciar sesión en Spotify", color = Source.SPOTIFY.color) }
+                    Steps("5. Respaldo: autoriza la app de Spotify (se usa solo si el reproductor de arriba no funciona). Spotify te pedirá «Aceptar»:")
                     if (vm.spotifyRemoteOk) {
                         Text("✔ Mi Música controla la app de Spotify", color = Color(0xFF7CF0A8))
                     } else {

@@ -114,7 +114,7 @@ class PlaybackService : Service() {
         // Con Spotify, la app de Spotify ya muestra sus controles (tarjeta de música / pantalla de bloqueo).
         // Para no salir duplicados, Mi Música apaga los suyos y deja solo un aviso mínimo y silencioso
         // (necesario para seguir funcionando en segundo plano y pasar a la siguiente canción de tu cola).
-        if (t?.source == Source.SPOTIFY) {
+        if (t?.source == Source.SPOTIFY && m.spotifyExternal) {
             session.isActive = false
             val openQuiet = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)

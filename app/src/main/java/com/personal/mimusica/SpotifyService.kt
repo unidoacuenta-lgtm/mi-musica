@@ -26,7 +26,8 @@ class SpotifyService(private val context: Context, private val prefs: Prefs) {
         private const val SCOPES =
             "user-read-playback-state user-modify-playback-state user-read-currently-playing " +
                 "user-top-read user-read-recently-played " +
-                "user-library-read playlist-read-private playlist-read-collaborative"
+                "user-library-read playlist-read-private playlist-read-collaborative " +
+                "streaming user-read-email user-read-private"
         private const val API = "https://api.spotify.com/v1"
         const val SPOTIFY_PACKAGE = "com.spotify.music"
     }
@@ -236,6 +237,21 @@ class SpotifyService(private val context: Context, private val prefs: Prefs) {
         }
         throw ApiException("Spotify no aparece como dispositivo. Abre Spotify, reproduce algo un segundo y vuelve a intentarlo")
     }
+
+    /** Reproduce en un dispositivo concreto (el reproductor de Spotify dentro de Mi Música). */
+    suspend fun playOn(deviceId: String, uri: String) {
+        val body = { JSONObject().put("uris", JSONArray().put(uri)).toString().toRequestBody() }
+        try { Http.call(req("/me/player/play?device_id=$deviceId").put(body()).build()) }
+        catch (e: ApiException) {
+            if (e.message?.contains("404") != true) throw e
+            Http.call(req("/me/player").put(JSONObject().put("device_ids", JSONArray().put(deviceId)).put("play", false).toString().toRequestBody()).build())
+            delay(800)
+            Http.call(req("/me/player/play?device_id=$deviceId").put(body()).build())
+        }
+    }
+
+    /** Token para el reproductor de Spotify dentro de la app. */
+    suspend fun accessToken(): String = token()
 
     suspend fun play(uri: String) {
         val id = deviceId()
