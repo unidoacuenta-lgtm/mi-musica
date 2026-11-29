@@ -73,22 +73,27 @@ class YouTubeService(private val prefs: Prefs) {
 
     private fun base(path: String) = "https://www.googleapis.com/youtube/v3/$path".toHttpUrl().newBuilder()
 
-    /** Videos con "Me gusta" (incluye lo que te gusta en YouTube Music). */
+    /** Canciones con "Me gusta" en YouTube / YouTube Music (solo música: sin videos normales ni shorts). */
     suspend fun likes(token: String, max: Int = 300): List<Track> {
         val out = mutableListOf<Track>()
         var page: String? = null
+        var pages = 0
         do {
+            pages++
             val j = authed(base("videos").addQueryParameter("myRating", "like").addQueryParameter("part", "snippet,contentDetails")
                 .addQueryParameter("maxResults", "50").apply { page?.let { addQueryParameter("pageToken", it) } }.build(), token)
             out += j.optJSONArray("items")?.mapObjects { v ->
                 val s = v.optJSONObject("snippet") ?: return@mapObjects null
+                // Categoría 10 = Música (incluye lo de YouTube Music y los canales "- Topic")
+                val music = s.optString("categoryId") == "10" || s.optString("channelTitle").endsWith(" - Topic")
+                if (!music) return@mapObjects null
                 Track(Source.YOUTUBE, v.optString("id"), unescape(s.optString("title")),
                     unescape(s.optString("channelTitle")).removeSuffix(" - Topic"),
                     s.optJSONObject("thumbnails")?.optJSONObject("medium")?.optString("url"),
                     isoDuration(v.optJSONObject("contentDetails")?.optString("duration")))
             }.orEmpty()
             page = j.optString("nextPageToken").ifBlank { null }
-        } while (page != null && out.size < max)
+        } while (page != null && out.size < max && pages < 30)
         return out.take(max)
     }
 
