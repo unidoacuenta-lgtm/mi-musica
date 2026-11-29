@@ -1,6 +1,7 @@
 package com.personal.mimusica
 
 import android.media.audiofx.Visualizer
+import android.view.Choreographer
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -8,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.log10
 import kotlin.math.max
@@ -37,12 +39,38 @@ object AudioReactive {
         private set
 
     private var viz: Visualizer? = null
+    // Android entrega el sonido ~20 veces por segundo: guardamos ese "objetivo" y en cada cuadro de la
+    // pantalla (60/90/120 Hz) las barras se acercan suavemente a él. Así se mueven fluidas, sin saltos.
+    private val target = FloatArray(BANDS)
+    private val shown = FloatArray(BANDS)
+    private var targetLevel = 0f
+    private var targetKick = 0f
+    private var shownLevel = 0f
+    private var shownKick = 0f
+    private var lastFrame = 0L
+    private val frame = object : Choreographer.FrameCallback {
+        override fun doFrame(now: Long) {
+            if (viz == null) return
+            val dt = if (lastFrame == 0L) 1f / 60f else ((now - lastFrame) / 1e9f).coerceIn(0.001f, 0.05f)
+            lastFrame = now
+            val up = 1f - exp(-dt * 30f)    // sube rápido (golpe)
+            val down = 1f - exp(-dt * 7f)   // baja despacio
+            for (b in 0 until BANDS) {
+                val t = target[b]
+                shown[b] += (t - shown[b]) * (if (t > shown[b]) up else down)
+            }
+            shownLevel += (targetLevel - shownLevel) * (if (targetLevel > shownLevel) up else down)
+            shownKick = max(targetKick, shownKick * exp(-dt * 6f))
+            targetKick *= exp(-dt * 10f)
+            bands = shown.copyOf(); level = shownLevel; kick = shownKick
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
     private var users = 0
     private val main = Handler(Looper.getMainLooper())
     private val smooth = FloatArray(BANDS)
     private var peak = 1f
     private var bassAvg = 0f
-    private var kickV = 0f
 
     /** Empieza a escuchar (se cuenta cuántas pantallas lo usan). */
     @Synchronized
@@ -57,10 +85,12 @@ object AudioReactive {
             v.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
                 override fun onWaveFormDataCapture(vz: Visualizer?, wave: ByteArray?, rate: Int) {}
                 override fun onFftDataCapture(vz: Visualizer?, fft: ByteArray?, rate: Int) { if (fft != null) onFft(fft, rate) }
-            }, min(Visualizer.getMaxCaptureRate(), 20_000), false, true)
+            }, Visualizer.getMaxCaptureRate(), false, true) // lo más seguido que permita el teléfono
             v.enabled = true
             viz = v
             active = true
+            lastFrame = 0L
+            Choreographer.getInstance().postFrameCallback(frame)
             true
         } catch (e: Throwable) {
             Log.w("MiMusica", "Visualizador de audio no disponible: ${e.message}")
@@ -76,6 +106,8 @@ object AudioReactive {
         if (users > 0) return
         runCatching { viz?.enabled = false; viz?.release() }
         viz = null
+        Choreographer.getInstance().removeFrameCallback(frame)
+        target.fill(0f); shown.fill(0f); targetLevel = 0f; shownLevel = 0f; targetKick = 0f; shownKick = 0f
         active = false
         level = 0f; kick = 0f; bands = FloatArray(BANDS)
     }
@@ -100,16 +132,16 @@ object AudioReactive {
         // Ganancia automática: se adapta al volumen
         val frameMax = out.maxOrNull() ?: 0f
         peak = max(peak * 0.995f, max(frameMax, 12f))
-        for (b in 0 until BANDS) {
-            val v = (out[b] / peak).coerceIn(0f, 1f).pow(1.6f)
-            smooth[b] = if (v > smooth[b]) v * 0.7f + smooth[b] * 0.3f else smooth[b] * 0.82f
-        }
+        for (b in 0 until BANDS) smooth[b] = (out[b] / peak).coerceIn(0f, 1f).pow(1.6f)
         val bass = (smooth[0] + smooth[1] + smooth[2] + smooth[3]) / 4f
         bassAvg = bassAvg * 0.92f + bass * 0.08f
-        kickV = if (bass > bassAvg * 1.35f && bass > 0.25f) 1f else kickV * 0.8f
+        val hit = bass > bassAvg * 1.35f && bass > 0.25f
         val lvl = (bass * 0.65f + smooth.average().toFloat() * 0.35f).coerceIn(0f, 1f)
         val snapshot = smooth.copyOf()
-        val k = kickV
-        main.post { bands = snapshot; level = lvl; kick = k }
+        main.post {
+            System.arraycopy(snapshot, 0, target, 0, BANDS)
+            targetLevel = lvl
+            if (hit) targetKick = 1f
+        }
     }
 }

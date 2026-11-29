@@ -77,12 +77,28 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             snapshotFlow { vm.isPlaying }.collect { if (it) runCatching { ytPlayer.webView.resumeTimers() } }
         }
+        // Mientras el avatar escucha la música: la pantalla a su máxima frecuencia (90/120 Hz) para que las ondas vayan fluidas
+        lifecycleScope.launch {
+            snapshotFlow { AudioReactive.active }.collect { setHighRefresh(it) }
+        }
         lifecycleScope.launch {
             snapshotFlow { vm.ytAuthIntent }.collect { pi ->
                 if (pi != null) runCatching {
                     ytAuthLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
                 }.onFailure { vm.onYouTubeAuthResult(-99, null) }
             }
+        }
+    }
+
+    private fun setHighRefresh(on: Boolean) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            val d = (if (android.os.Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay) ?: return
+            val cur = d.mode
+            val best = d.supportedModes
+                .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                .maxByOrNull { it.refreshRate } ?: return
+            window.attributes = window.attributes.apply { preferredDisplayModeId = if (on) best.modeId else 0 }
         }
     }
 
