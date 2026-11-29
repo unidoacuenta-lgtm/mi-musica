@@ -62,7 +62,9 @@ object Http {
                 else callOnce(req)
             } catch (e: TooManyRequests) {
                 // "Demasiadas consultas": esperamos lo que pide el servicio y reintentamos
-                if (attempt >= 2 || e.waitSec > 10) throw ApiException("Spotify pidió esperar un momento (muchas consultas seguidas). Intenta en ${e.waitSec} s")
+                // Para reproducir no esperamos mucho: mejor avisar que dejarte 10 s sin música
+                val maxWait = if (req.method == "GET") 10 else 4
+                if (attempt >= 2 || e.waitSec > maxWait) throw ApiException("Spotify pidió esperar un momento (muchas consultas seguidas). Intenta en ${e.waitSec} s")
                 attempt++
                 kotlinx.coroutines.delay(e.waitSec * 1000L + 300)
             }

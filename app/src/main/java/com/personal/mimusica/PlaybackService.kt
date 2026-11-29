@@ -209,6 +209,15 @@ class PlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** Cerraste Mi Música desde recientes: si está sonando sigue (como Spotify); si estaba en pausa, se quita el aviso. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (vm?.isPlaying != true) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         runCatching { unregisterReceiver(noisy) }
         runCatching { if (wakeLock.isHeld) wakeLock.release() }

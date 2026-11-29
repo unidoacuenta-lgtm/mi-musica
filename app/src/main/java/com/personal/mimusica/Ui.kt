@@ -628,9 +628,9 @@ private fun RecCard(vm: MusicViewModel, t: Track, sec: RecSection) {
         Modifier.width(140.dp).clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = {
-                    // Al tocar, la fila completa queda en la cola a partir de esa canción
-                    val i = sec.tracks.indexOf(t)
-                    vm.playAll(sec.tracks, i.coerceAtLeast(0))
+                    // Al tocar: esa canción y después música con la misma vibra
+                    // (en "Escuchado recientemente" sí sigue con la fila, que es tu historial)
+                    if (sec.id == "recent") vm.playAll(sec.tracks, sec.tracks.indexOf(t).coerceAtLeast(0)) else vm.playVibe(t)
                 },
                 onLongClick = { menu = true },
             )

@@ -6,7 +6,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import android.view.View
 import android.widget.FrameLayout
 import androidx.compose.runtime.snapshotFlow
@@ -17,7 +16,9 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
-    private val vm: MusicViewModel by viewModels()
+    // El "cerebro" de la app vive mientras la app esté abierta en el teléfono (aunque cierres la ventana),
+    // para que la música y la cola sigan como en Spotify.
+    private val vm: MusicViewModel by lazy { AppScope.vm(application) }
     private lateinit var ytPlayer: YouTubeWebPlayer
     private lateinit var scPlayer: SoundCloudPlayer
     private lateinit var spWeb: SpotifyWebPlayer
@@ -35,17 +36,17 @@ class MainActivity : ComponentActivity() {
         )
 
         // Reproductores oficiales incrustados (se crean una sola vez y se muestran donde toque)
-        ytPlayer = YouTubeWebPlayer(this, vm)
-        vm.ytPlayer = ytPlayer
-        scPlayer = SoundCloudPlayer(this, vm)
-        vm.scPlayer = scPlayer
-        spWeb = SpotifyWebPlayer(this, vm) { vm.spotifyToken() }
-        vm.spWeb = spWeb
+        // Se crean una sola vez y sobreviven a cerrar la ventana (si ya existen, se reutilizan y la música no se corta)
+        val ctx = applicationContext
+        ytPlayer = vm.ytPlayer ?: YouTubeWebPlayer(ctx, vm).also { vm.ytPlayer = it }
+        scPlayer = vm.scPlayer ?: SoundCloudPlayer(ctx, vm).also { vm.scPlayer = it }
+        spWeb = vm.spWeb ?: SpotifyWebPlayer(ctx, vm) { vm.spotifyToken() }.also { vm.spWeb = it }
         vm.initSpotifyWeb()
         // Si Android cierra un reproductor, se rearman todos y la canción sigue donde iba
         listOf(ytPlayer.webView, scPlayer.webView, spWeb.webView).forEach { w ->
             (w as? BackgroundWebView)?.onGone = {
-                if (!isFinishing && !isDestroyed) { vm.prepareRecovery(); recreate() }
+                vm.prepareRecovery(); vm.dropPlayers()
+                if (!isFinishing && !isDestroyed) recreate()
             }
         }
         vm.recoverIfNeeded()
@@ -67,6 +68,7 @@ class MainActivity : ComponentActivity() {
         val yt = ytPlayer.webView
         yt.outlineProvider = null                    // sin sombra
         // Los toques no llegan al video (YouTube los usaría para retroceder o abrir su menú); los controles son los de Mi Música
+        (yt.parent as? android.view.ViewGroup)?.removeView(yt)
         root.addView(yt, 0, FrameLayout.LayoutParams(dp(200), dp(113)))
         lifecycleScope.launch {
             snapshotFlow { vm.videoSlot.bounds }.collect { placeVideo(it) }
@@ -107,7 +109,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         vm.appVisible = false
-        if (!vm.isPlaying && !isChangingConfigurations) runCatching { ytPlayer.webView.pauseTimers() }
+        // Solo se duermen si TÚ pausaste (nunca mientras carga o cambia de canción)
+        if (vm.canSleepPlayers() && !isChangingConfigurations) runCatching { ytPlayer.webView.pauseTimers() }
     }
 
     override fun onResume() {
@@ -154,11 +157,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        vm.onPlayersReleased()
+        // Los reproductores NO se destruyen: siguen sonando con la app cerrada
         (ytPlayer.webView.parent as? android.view.ViewGroup)?.removeView(ytPlayer.webView)
-        ytPlayer.webView.destroy()
-        scPlayer.webView.destroy()
-        spWeb.webView.destroy()
         super.onDestroy()
     }
+}
+
+/** Guarda el MusicViewModel a nivel de la app (no de la ventana). */
+object AppScope : androidx.lifecycle.ViewModelStoreOwner {
+    override val viewModelStore = androidx.lifecycle.ViewModelStore()
+    fun vm(app: android.app.Application): MusicViewModel =
+        androidx.lifecycle.ViewModelProvider(this, androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(app))[MusicViewModel::class.java]
 }

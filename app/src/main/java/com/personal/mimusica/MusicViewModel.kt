@@ -186,65 +186,65 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     private var localPlayer: MediaPlayer? = null
     private var localPoll: Job? = null
 
-    // ---------- Audio focus: convivir con TikTok, videos y llamadas ----------
+    // ---------- Convivir con TikTok, videos y llamadas ----------
+    // Los reproductores web (YouTube, SoundCloud, Spotify dentro de la app) ya piden el audio a Android por su cuenta
+    // y se pausan solos cuando otra app suena. Mi Música solo pide el audio para los archivos descargados.
+    // Si algo nos pausó sin que tú tocaras pausa, seguimos solos cuando las demás apps dejan de sonar.
     private val audioManager by lazy { getApplication<Application>().getSystemService(android.media.AudioManager::class.java) }
-    private var pausedByFocus = false
     private var lastTrackStart = 0L
     private var focusResumeJob: Job? = null
-    private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
+    private val localFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
         viewModelScope.launch {
+            if (current?.source != Source.LOCAL) return@launch
             when (change) {
-                // Llamada, video, nota de voz: pausar y seguir solos cuando terminen
-                android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, android.media.AudioManager.AUDIOFOCUS_LOSS -> {
-                    // Al cambiar de canción el propio reproductor web puede pedir el audio: eso no es otra app
-                    val ownTransition = SystemClock.elapsedRealtime() - lastTrackStart < 5000
-                    if (isPlaying && !ownTransition && !(current?.source == Source.SPOTIFY && spotifyExternal)) {
-                        pausedByFocus = true; togglePlay()
-                        if (change == android.media.AudioManager.AUDIOFOCUS_LOSS) waitOthersThenResume()
-                    }
-                }
-                android.media.AudioManager.AUDIOFOCUS_GAIN -> resumeAfterFocus()
-                // Notificación o GPS hablando: la música sigue
+                android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, android.media.AudioManager.AUDIOFOCUS_LOSS ->
+                    if (isPlaying) { localPlayer?.pause(); isPlaying = false } // lo detecta la vigilancia de abajo
+                android.media.AudioManager.AUDIOFOCUS_GAIN -> {}
                 else -> {}
             }
         }
     }
-    private val focusRequest by lazy {
+    private val localFocusRequest by lazy {
         android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(android.media.AudioAttributes.Builder()
                 .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
             .setWillPauseWhenDucked(false)
-            .setOnAudioFocusChangeListener(focusListener)
+            .setOnAudioFocusChangeListener(localFocusListener)
             .build()
     }
-    private fun resumeAfterFocus() {
-        focusResumeJob?.cancel()
-        if (pausedByFocus && !isPlaying && current != null) { pausedByFocus = false; togglePlay() }
-        pausedByFocus = false
-    }
-    /** Otra app tomó el audio "para siempre" (p. ej. TikTok): cuando deje de sonar, seguimos (hasta 30 min después). */
-    private fun waitOthersThenResume() {
+    /** Nos pausaron desde fuera (otra app, llamada): cuando nada más suene, seguimos (hasta 30 min después). */
+    private fun waitOthersThenResume(ref: String) {
         focusResumeJob?.cancel()
         focusResumeJob = viewModelScope.launch {
             var quiet = 0
+            delay(1500)
             repeat(30 * 60 / 2) {
-                delay(2000)
-                if (!pausedByFocus || isPlaying) return@launch
+                if (isPlaying || userPaused || current?.ref != ref) return@launch
                 quiet = if (audioManager.isMusicActive) 0 else quiet + 1
-                if (quiet >= 2) { resumeAfterFocus(); return@launch }
+                if (quiet >= 2) {
+                    val p = providers.getValue(current!!.source)
+                    wakePlayers(); p.resume()
+                    return@launch
+                }
+                delay(2000)
             }
-            pausedByFocus = false
         }
     }
 
     init {
-        // Al empezar a sonar, Mi Música avisa a Android que tiene el audio (así las demás apps y llamadas nos pausan bien)
         viewModelScope.launch {
             snapshotFlow { isPlaying }.collect { playing ->
-                if (playing && !(current?.source == Source.SPOTIFY && spotifyExternal)) {
-                    pausedByFocus = false; focusResumeJob?.cancel()
-                    runCatching { audioManager.requestAudioFocus(focusRequest) }
+                val t = current
+                if (playing) {
+                    focusResumeJob?.cancel()
+                    if (t?.source == Source.LOCAL) runCatching { audioManager.requestAudioFocus(localFocusRequest) }
+                } else if (t != null && !userPaused && !busy &&
+                    SystemClock.elapsedRealtime() - lastTrackStart > 5000 &&
+                    !(durationMs > 0 && positionMs >= durationMs - 3000) &&
+                    !(t.source == Source.SPOTIFY && spotifyExternal)) {
+                    // Se pausó sin que tú lo pidieras (TikTok, llamada, video…)
+                    waitOthersThenResume(t.ref)
                 }
             }
         }
@@ -411,6 +411,16 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         playIndex(at)
     }
 
+    /** Desde "Para ti": suena esa canción y después música con la misma vibra (no el resto de la fila). */
+    fun playVibe(track: Track) {
+        stopAll()
+        val t = library.localFor(track.ref) ?: track
+        queue.clear(); autoplayRefs.clear(); autoplayJob?.cancel(); unshuffled = null
+        queue.add(t); index = -1
+        playIndex(0)
+        fetchAutoplay(force = true)
+    }
+
     fun addToQueue(t: Track) {
         queue.add(t)
         unshuffled = unshuffled?.let { it + t }
@@ -504,7 +514,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
                 if (shuffle) { val all = queue.shuffled(); queue.clear(); queue.addAll(all) }
                 playIndex(0)
             }
-            autoplay && current != null -> viewModelScope.launch {
+            (autoplay || autoplayJob?.isActive == true) && current != null -> viewModelScope.launch {
                 busy = true
                 fetchAutoplay()?.join()
                 busy = false
@@ -529,13 +539,17 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         fetchAutoplay()
     }
 
-    private fun fetchAutoplay(): Job? {
+    private fun fetchAutoplay(force: Boolean = false): Job? {
         autoplayJob?.takeIf { it.isActive }?.let { return it }
         val seed = current ?: return null
         autoplayJob = viewModelScope.launch {
             val exclude = queue.map { Merge.key(it) }.toSet() + playLog.recentKeys(60)
-            val list = runCatching { recommender.autoplayFor(seed, exclude) }.getOrDefault(emptyList())
-            if (list.isNotEmpty() && autoplay) {
+            var list = runCatching { recommender.autoplayFor(seed, exclude) }.getOrDefault(emptyList())
+            if (list.isEmpty()) { delay(2500); list = runCatching { recommender.autoplayFor(seed, exclude) }.getOrDefault(emptyList()) }
+            // Respaldo: canciones de "Para ti" que no hayan sonado
+            if (list.isEmpty()) list = recs.filter { it.id != "recent" }.flatMap { it.tracks }
+                .filter { Merge.key(it) !in exclude }.distinctBy { Merge.key(it) }.shuffled().take(10)
+            if (list.isNotEmpty() && (autoplay || force)) {
                 queue.addAll(list)
                 autoplayRefs.addAll(list.map { it.ref })
                 unshuffled = unshuffled?.let { it + list }
@@ -603,7 +617,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         val p = providers.getValue(t.source)
         wakePlayers()
         if (isPlaying) { userPaused = true; p.pause() } else { userPaused = false; p.resume() }
-        if (!pausedByFocus) focusResumeJob?.cancel()
+        focusResumeJob?.cancel()
     }
 
     fun seek(ms: Long) {
@@ -739,9 +753,15 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         spConfirmed = false
         // 1º reproductor oficial dentro de Mi Música (no abre la app de Spotify): al abrir la app tarda unos segundos
         if (prefs.spotifyInApp) {
-            if (spWebState == "off" || spWebState == "failed") { spWebState = "off"; initSpotifyWeb() }
+            // Si falló hace poco, no volvemos a esperar en cada canción (eso hacía que tardara mucho)
+            if (spWebState == "off" || (spWebState == "failed" && SystemClock.elapsedRealtime() - spWebFailedAt > 60_000)) {
+                spWebState = "off"; initSpotifyWeb()
+            }
             var waited = 0
-            while (spWebState == "loading" && waited < 15000) { kotlinx.coroutines.delay(250); waited += 250 }
+            // Arrancando, o listo pero reconectándose (pasa tras un rato sin usarse): esperamos poquito
+            while ((spWebState == "loading" || (spWebState == "ready" && spWebDevice == null)) && waited < 8000) {
+                kotlinx.coroutines.delay(150); waited += 150
+            }
         }
         val dev = spWebDevice
         if (prefs.spotifyInApp && spWebState == "ready" && dev != null) {
@@ -927,11 +947,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
 
     override fun onSpWebReady(deviceId: String) { spWebDevice = deviceId; spWebState = "ready"; spWebError = null }
     override fun onSpWebNotReady() { spWebDevice = null }
+    private var spWebFailedAt = 0L
     override fun onSpWebError(kind: String, message: String) {
         when (kind) {
             "playback" -> if (spotifyViaWeb && current?.source == Source.SPOTIFY) this.message = "Spotify: $message (segundo ${positionMs / 1000})"
             else -> {
-                spWebDevice = null; spWebState = "failed"
+                spWebDevice = null; spWebState = "failed"; spWebFailedAt = SystemClock.elapsedRealtime()
                 spWebError = when (kind) {
                     "auth" -> { spotifyNeedsRelogin = true; "Vuelve a iniciar sesión en Spotify para dar el permiso de reproducir dentro de Mi Música" }
                     "account" -> "Reproducir dentro de Mi Música requiere Spotify Premium"
@@ -1271,11 +1292,19 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         if (!fx.setGlobal(on)) message = "Tu teléfono no permite ecualizar YouTube y SoundCloud"
     }
 
-    fun onPlayersReleased() {
+    /** Android cerró un reproductor: se desechan todos y la ventana los vuelve a crear. */
+    fun dropPlayers() {
+        listOfNotNull(ytPlayer?.webView, scPlayer?.webView, spWeb?.webView).forEach { w ->
+            runCatching { (w.parent as? android.view.ViewGroup)?.removeView(w); w.destroy() }
+        }
         ytPlayer = null; scPlayer = null
         spWeb = null; spWebDevice = null; spotifyViaWeb = false
         if (spWebState != "failed") spWebState = "off"
+        isPlaying = false
     }
+
+    /** ¿Se pueden dormir los reproductores para ahorrar batería? Solo si no hay nada o si TÚ pausaste. */
+    fun canSleepPlayers() = current == null || (userPaused && !isPlaying && !busy)
 
     // Rearmar los reproductores si Android los cerró, y seguir con la misma canción
     private var recovery: Triple<Int, Long, Boolean>? = null
