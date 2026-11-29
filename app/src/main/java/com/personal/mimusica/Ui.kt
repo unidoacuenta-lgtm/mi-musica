@@ -104,6 +104,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.produceState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -165,7 +167,7 @@ fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), strength0: Float = 
         )
 }
 
-private enum class Screen { HOME, SEARCH, PLAYLISTS, PLAYLIST, REMOTE, LIBRARY, SETTINGS, QUEUE, EQ, LOOK }
+private enum class Screen { HOME, SEARCH, PLAYLISTS, PLAYLIST, REMOTE, LIBRARY, SETTINGS, QUEUE, EQ, LOOK, ARTIST }
 private val TOP_LEVEL = setOf(Screen.HOME, Screen.SEARCH, Screen.PLAYLISTS, Screen.SETTINGS)
 
 // ======================= App =======================
@@ -234,6 +236,7 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, init
                             Screen.SETTINGS -> SettingsScreen(vm, onBack = { back() }, onEq = { go(Screen.EQ) }, onLook = { go(Screen.LOOK) })
                             Screen.LOOK -> LookScreen(vm, onBack = { back() })
                             Screen.EQ -> EqualizerScreen(vm, onBack = { back() })
+                            Screen.ARTIST -> ArtistScreen(vm, onBack = { back() })
                         }
                     }
                     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp)) {
@@ -258,6 +261,7 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, init
             ) {
                 current?.let {
                     NowPlayingScreen(vm, it, videoSlot, onClose = { expanded = false },
+                        onArtist = { name -> vm.openArtist(name); expanded = false; go(Screen.ARTIST) },
                         onQueue = { expanded = false; go(Screen.QUEUE) },
                         onEq = { expanded = false; go(Screen.EQ) })
                 }
@@ -956,7 +960,9 @@ private fun MiniPlayer(vm: MusicViewModel, t: Track, onOpen: () -> Unit) {
 class VideoSlot { var bounds by mutableStateOf<Rect?>(null) }
 
 @Composable
-private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onClose: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit) {
+private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onClose: () -> Unit, onArtist: (String) -> Unit, onQueue: () -> Unit, onEq: () -> Unit) {
+    var pickArtists by remember { mutableStateOf<List<String>?>(null) }
+    pickArtists?.let { names -> ArtistPicker(vm, names, onPick = { pickArtists = null; onArtist(it) }, onDismiss = { pickArtists = null }) }
     var dragging by remember { mutableStateOf<Float?>(null) }
     // 0 = portada completa · 1 = portada a la izquierda y letra a la derecha
     val p by animateFloatAsState(if (vm.showLyrics) 1f else 0f, tween(520, easing = FastOutSlowInEasing), label = "lyrics")
@@ -1087,7 +1093,12 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(t.title, color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(t.artist, color = TextDim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // Tocar el artista: su perfil (si es colaboración, primero eliges a cuál)
+                    Text(t.artist, color = TextDim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = t.artist.isNotBlank()) {
+                            val names = splitArtists(t.artist)
+                            if (names.size > 1) pickArtists = names else onArtist(names.firstOrNull() ?: t.artist)
+                        })
                 }
                 SourceBadge(t.source, large = true)
             }
@@ -1143,6 +1154,110 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
 }
 
 /** Selector "Canción | Video" para YouTube, con el indicador deslizándose. */
+/** Ventanita emergente con los artistas de una colaboración. */
+@Composable
+private fun ArtistPicker(vm: MusicViewModel, names: List<String>, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Color(0xF21C1930))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(26.dp)).padding(vertical = 16.dp),
+        ) {
+            Text("Artistas", color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp))
+            Text("Toca uno para ver su perfil", color = TextFaint, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp))
+            Spacer(Modifier.height(8.dp))
+            names.forEach { n ->
+                val info by produceState<SpotifyService.ArtistInfo?>(null, n) { value = vm.artistInfo(n) }
+                Row(
+                    Modifier.fillMaxWidth().clickable { onPick(n) }.padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ArtistAvatar(n, info?.image, 48.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(n, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        info?.genres?.take(2)?.takeIf { it.isNotEmpty() }?.let {
+                            Text(it.joinToString(" · "), color = TextFaint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, tint = TextDim)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistAvatar(name: String, image: String?, size: Dp) {
+    Box(Modifier.size(size).clip(CircleShape).background(Brush.linearGradient(listOf(Accent, Accent.copy(alpha = 0.4f)))),
+        contentAlignment = Alignment.Center) {
+        Text(name.take(1).uppercase(), color = TextMain, fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold)
+        if (image != null) AsyncImage(image, name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    }
+}
+
+/** Perfil del artista: foto, seguidores, géneros, sus canciones más populares y videos en YouTube. */
+@Composable
+private fun ArtistScreen(vm: MusicViewModel, onBack: () -> Unit) {
+    val page = vm.artistPage ?: run { LaunchedEffect(Unit) { onBack() }; return }
+    val info = page.info
+    Column(Modifier.fillMaxSize()) {
+        TopBar("", onBack) {}
+        LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp)) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.shadow(40.dp, CircleShape, spotColor = Accent)) { ArtistAvatar(info?.name ?: page.name, info?.image, 170.dp) }
+                    Spacer(Modifier.height(14.dp))
+                    Text(info?.name ?: page.name, color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    if (info != null && info.followers > 0) Text("${compactCount(info.followers)} seguidores en Spotify", color = TextDim, fontSize = 13.sp)
+                    if (info?.genres?.isNotEmpty() == true) {
+                        Spacer(Modifier.height(8.dp))
+                        FlowRowSimple(info.genres.take(4)) { g ->
+                            Text(g, color = TextMain, fontSize = 12.sp, modifier = Modifier.glass(CircleShape, 0.8f).padding(horizontal = 12.dp, vertical = 5.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    val all = page.top + page.youtube
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { vm.playAll(all, shuffled = false) }, enabled = all.isNotEmpty(), shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = TextMain, contentColor = Color(0xFF14102B))) {
+                            Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("Reproducir")
+                        }
+                        OutlinedButton(onClick = { vm.playAll(all, shuffled = true) }, enabled = all.isNotEmpty(), shape = CircleShape) {
+                            Icon(Icons.Rounded.Shuffle, null, tint = TextMain)
+                        }
+                        OutlinedButton(onClick = { vm.openSoundCloud(page.name) }, shape = CircleShape) {
+                            SourceDot(Source.SOUNDCLOUD); Spacer(Modifier.width(6.dp)); Text("SoundCloud", color = TextMain)
+                        }
+                    }
+                }
+            }
+            if (page.loading) item {
+                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(26.dp), color = Accent, strokeWidth = 2.dp)
+                }
+            }
+            if (page.top.isNotEmpty()) {
+                item { Text("Populares", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(8.dp)) }
+                items(page.top.take(15), key = { "top" + it.ref }) { t -> SongRow(vm, SongGroup(t.ref, listOf(t))) }
+            }
+            if (page.youtube.isNotEmpty()) {
+                item { Text("En YouTube", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(8.dp)) }
+                items(page.youtube, key = { "yt" + it.ref }) { t -> SongRow(vm, SongGroup(t.ref, listOf(t))) }
+            }
+            if (!page.loading && page.top.isEmpty() && page.youtube.isEmpty()) item {
+                Text("No encontré canciones de ${page.name}. Conecta Spotify o YouTube en Ajustes, o búscalo en SoundCloud.",
+                    color = TextFaint, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+            }
+        }
+    }
+}
+
+private fun compactCount(n: Int): String = when {
+    n >= 1_000_000 -> "%.1f M".format(n / 1_000_000.0).replace(".0 ", " ")
+    n >= 1_000 -> "%.1f K".format(n / 1_000.0).replace(".0 ", " ")
+    else -> "$n"
+}
+
 @Composable
 private fun SongVideoSwitch(video: Boolean, onChange: (Boolean) -> Unit) {
     val x by animateFloatAsState(if (video) 1f else 0f, tween(300, easing = FastOutSlowInEasing), label = "sv")

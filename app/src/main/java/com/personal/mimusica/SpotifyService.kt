@@ -114,7 +114,7 @@ class SpotifyService(private val context: Context, private val prefs: Prefs) {
         }
     }
 
-    data class ArtistInfo(val name: String, val genres: List<String>, val image: String? = null)
+    data class ArtistInfo(val name: String, val genres: List<String>, val image: String? = null, val id: String? = null, val followers: Int = 0)
 
     /** Para el autocompletado: hasta 2 artistas y 3 canciones que empiezan como lo que escribes. */
     suspend fun quick(q: String): Pair<List<ArtistInfo>, List<Track>> {
@@ -142,7 +142,21 @@ class SpotifyService(private val context: Context, private val prefs: Prefs) {
     private fun artistOf(j: JSONObject) = ArtistInfo(
         j.optString("name"),
         j.optJSONArray("genres")?.let { g -> (0 until g.length()).map { g.optString(it) } }.orEmpty(),
+        j.optJSONArray("images")?.optJSONObject(0)?.optString("url")?.ifBlank { null },
+        j.optString("id").ifBlank { null },
+        j.optJSONObject("followers")?.optInt("total") ?: 0,
     )
+
+    /** Las canciones más populares de un artista (si Spotify no da ese dato, se buscan por su nombre). */
+    suspend fun artistTopTracks(a: ArtistInfo): List<Track> {
+        val top = a.id?.let { id ->
+            runCatching {
+                Http.json(req("/artists/$id/top-tracks?market=from_token").build()).optJSONArray("tracks")
+                    ?.mapObjects { playable(toTrack(it)) }.orEmpty()
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+        return top.ifEmpty { runCatching { search("artist:\"${a.name}\"") }.getOrDefault(emptyList()) }
+    }
 
     /** Recorre todas las páginas de una lista de Spotify (hasta [max] elementos). */
     private suspend fun pagedItems(path: String, max: Int): Pair<List<JSONObject>, Int> {

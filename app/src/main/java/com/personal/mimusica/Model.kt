@@ -226,3 +226,9 @@ fun trackFromJson(j: JSONObject): Track? = runCatching {
         j.optString("img").ifBlank { null }, j.optLong("d"), j.optString("id").ifBlank { null }, j.optBoolean("dl"),
     )
 }.getOrNull()
+
+/** "Bardero$, C.R.O & Homer El Mero Mero" → ["Bardero$", "C.R.O", "Homer El Mero Mero"] */
+fun splitArtists(artist: String): List<String> =
+    // Solo comas, "&" y "feat."; no se corta en "x" ni "y" porque hay nombres como "Jesse y Joy"
+    artist.split(Regex("\\s*(,|&|\\bfeat\\.?|\\bft\\.|\\bfeaturing)\\s*", RegexOption.IGNORE_CASE))
+        .map { it.trim() }.filter { it.isNotBlank() }.distinct()

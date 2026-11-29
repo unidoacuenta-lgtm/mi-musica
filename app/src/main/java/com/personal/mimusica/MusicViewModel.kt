@@ -126,6 +126,41 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     var lyricsLoading by mutableStateOf(false)
         private set
 
+    // ---------- Perfil de artista ----------
+    data class ArtistPage(
+        val name: String,
+        val info: SpotifyService.ArtistInfo? = null,
+        val top: List<Track> = emptyList(),
+        val youtube: List<Track> = emptyList(),
+        val loading: Boolean = true,
+    )
+    var artistPage by mutableStateOf<ArtistPage?>(null)
+    private val artistInfoCache = HashMap<String, SpotifyService.ArtistInfo?>()
+    /** Foto del artista para la ventanita de colaboraciones (se recuerda para no volver a preguntar). */
+    suspend fun artistInfo(name: String): SpotifyService.ArtistInfo? {
+        val k = name.lowercase()
+        if (artistInfoCache.containsKey(k)) return artistInfoCache[k]
+        if (!(spotify.isConfigured && spotify.isLoggedIn)) return null
+        return runCatching { spotify.findArtist(name) }.getOrNull().also { artistInfoCache[k] = it }
+    }
+
+    /** Abre el perfil: foto, géneros y seguidores (Spotify), sus canciones más populares y videos de YouTube. */
+    fun openArtist(name: String) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        artistPage = ArtistPage(clean)
+        viewModelScope.launch {
+            val sp = spotify.isConfigured && spotify.isLoggedIn
+            val info = if (sp) runCatching { spotify.findArtist(clean) }.getOrNull() else null
+            artistPage = artistPage?.takeIf { it.name == clean }?.copy(info = info) ?: return@launch
+            val top = async { if (sp && info != null) spotify.artistTopTracks(info) else emptyList() }
+            val yt = async { if (youtube.isConfigured) runCatching { youtube.search(info?.name ?: clean) }.getOrDefault(emptyList()) else emptyList() }
+            val t = runCatching { top.await() }.getOrDefault(emptyList())
+            val y = yt.await()
+            artistPage = artistPage?.takeIf { it.name == clean }?.copy(top = t, youtube = y, loading = false)
+        }
+    }
+
     // ---------- Avatares animados (cuando no hay letra) ----------
     var avatarChoice by mutableStateOf(prefs.avatarChoice)
     var avatarAlways by mutableStateOf(prefs.avatarAlways)
