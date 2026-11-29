@@ -1150,6 +1150,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         addToPlaylistTrack = t
     }
 
+    /** Corazón del reproductor: guarda o quita la canción de "Mis me gusta". */
+    fun isLiked(t: Track) = playlists.has(PlaylistStore.LIKES, t)
+    fun toggleLike(t: Track) {
+        message = if (playlists.toggle(PlaylistStore.LIKES, t)) "❤ Guardada en Mis me gusta" else "Quitada de Mis me gusta"
+    }
+
     fun togglePlaylist(id: String, t: Track) {
         val name = playlists.get(id)?.name ?: "Mis me gusta"
         message = if (playlists.toggle(id, t)) "Añadida a «$name»" else "Quitada de «$name»"

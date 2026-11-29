@@ -1104,6 +1104,8 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
                             if (names.size > 1) pickArtists = names else onArtist(names.firstOrNull() ?: t.artist)
                         })
                 }
+                LikeButton(vm.isLiked(t)) { vm.toggleLike(t) }
+                Spacer(Modifier.width(4.dp))
                 SourceBadge(t.source, large = true)
             }
             Spacer(Modifier.height(14.dp))
@@ -1158,6 +1160,22 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
 }
 
 /** Selector "Canción | Video" para YouTube, con el indicador deslizándose. */
+/** Corazón: lleno y de color cuando la canción está en "Mis me gusta", con un saltito al tocarlo. */
+@Composable
+private fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
+    val pop = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    val tint by animateColorAsState(if (liked) Color(0xFFFF4D7A) else TextDim, label = "like")
+    IconButton(onClick = {
+        onToggle()
+        scope.launch { pop.snapTo(0.7f); pop.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = 500f)) }
+    }) {
+        Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            if (liked) "Quitar de Mis me gusta" else "Guardar en Mis me gusta",
+            tint = tint, modifier = Modifier.size(30.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value })
+    }
+}
+
 /** Ventanita emergente con los artistas de una colaboración. */
 @Composable
 private fun ArtistPicker(vm: MusicViewModel, names: List<String>, onPick: (String) -> Unit, onDismiss: () -> Unit) {
