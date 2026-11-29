@@ -120,6 +120,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     // ---------- Letras ----------
     var showLyrics by mutableStateOf(prefs.showLyrics)
 
+        private set
+    var lyrics by mutableStateOf<Lyrics?>(null)
+        private set
+    var lyricsLoading by mutableStateOf(false)
+        private set
+
     // ---------- Avatares animados (cuando no hay letra) ----------
     var avatarChoice by mutableStateOf(prefs.avatarChoice)
     var avatarAlways by mutableStateOf(prefs.avatarAlways)
@@ -135,11 +141,6 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     /** ¿La tarjeta de la letra muestra el avatar? (sin letra sincronizada, o modo avatar) */
     val avatarShown: Boolean get() = !lyricsLoading && (avatarAlways || lyrics?.synced.isNullOrEmpty())
 
-        private set
-    var lyrics by mutableStateOf<Lyrics?>(null)
-        private set
-    var lyricsLoading by mutableStateOf(false)
-        private set
     private var lyricsFor: String? = null
 
     // ---------- Tu biblioteca de Spotify y YouTube (me gusta y playlists) ----------
