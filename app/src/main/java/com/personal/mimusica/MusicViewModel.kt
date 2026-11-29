@@ -169,6 +169,29 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     var currentGenre by mutableStateOf<String?>(null)
     private val genreCache = HashMap<String, String?>()
     fun setAvatar(id: String) { avatarChoice = id; prefs.avatarChoice = id }
+
+    /** Progreso al quitar el fondo de tu GIF (null = nada en proceso). */
+    var avatarImport by mutableStateOf<Float?>(null)
+    fun importAvatarGif(uri: Uri) = processAvatar { p -> CustomAvatar.import(getApplication(), uri, removeBg = true, onProgress = p) }
+    fun reprocessAvatar(removeBg: Boolean) = processAvatar { p -> CustomAvatar.process(getApplication(), removeBg, onProgress = p) }
+    private fun processAvatar(work: suspend ((Float) -> Unit) -> String) {
+        if (avatarImport != null) return
+        avatarImport = 0f
+        viewModelScope.launch {
+            runCatching { work { p -> viewModelScope.launch { if (avatarImport != null) avatarImport = p } } }
+                .onSuccess { method ->
+                    setAvatar(Avatars.CUSTOM.id)
+                    message = when (method) {
+                        "liso" -> "Listo: le quité el fondo a tu GIF ✔"
+                        "ia" -> "Listo: le quité el fondo con IA ✔"
+                        "sin-ia" -> "No pude quitar el fondo en este teléfono; se usa con su fondo"
+                        else -> "Listo: tu GIF con su fondo original"
+                    }
+                }
+                .onFailure { message = it.message ?: "No pude usar ese GIF" }
+            avatarImport = null
+        }
+    }
     fun setAvatarAlwaysOn(on: Boolean) { avatarAlways = on; prefs.avatarAlways = on }
     val avatarAuto: AvatarStyle get() = getAvatarByGenre(currentGenre)
     val activeAvatar: AvatarStyle get() = if (avatarChoice == Avatars.AUTO) avatarAuto else Avatars.byId(avatarChoice) ?: avatarAuto
@@ -301,6 +324,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
             }
         }
         Look.load(prefs)
+        viewModelScope.launch { runCatching { CustomAvatar.load(getApplication()) } }
         checkForUpdates(manual = false)
         loadRecs(force = false)
         spotifyRemote.onState = { st -> viewModelScope.launch { onSpotifyState(st) } }

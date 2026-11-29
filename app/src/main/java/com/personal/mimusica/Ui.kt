@@ -275,11 +275,15 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, init
             // Panel "Añadir a playlist" (encima de todo)
             AddSheet(vm)
 
-            // Menú para elegir el avatar
+            // Menú para elegir el avatar (incluye subir tu propio GIF)
+            val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let { vm.importAvatarGif(it) } }
             if (vm.avatarSheetOpen) AvatarSelectorSheet(
                 choice = vm.avatarChoice, autoResolved = vm.avatarAuto, always = vm.avatarAlways,
                 onPick = { vm.setAvatar(it); vm.avatarSheetOpen = false }, onAlways = vm::setAvatarAlwaysOn,
                 onDismiss = { vm.avatarSheetOpen = false },
+                importing = vm.avatarImport,
+                onPickGif = { gifPicker.launch("image/gif") },
+                onCustomBg = { vm.reprocessAvatar(it) },
             )
         }
     }
@@ -1327,11 +1331,28 @@ private fun Pill(icon: ImageVector, label: String, on: Boolean, onClick: () -> U
 private fun LyricsPanel(vm: MusicViewModel, modifier: Modifier) {
     val l = vm.lyrics
     var showPlain by remember(l) { mutableStateOf(false) }
-    if (vm.avatarShown && !showPlain) {
+    // Permiso para "escuchar" lo que suena (las ondas y el avatar siguen la música real)
+    val ctx = LocalContext.current
+    var listenOk by remember {
+        mutableStateOf(androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
+    val askListen = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        listenOk = ok
+        if (!ok) vm.message = "Sin ese permiso, el avatar baila al ritmo normal"
+    }
+    val avatarOn = vm.avatarShown && !showPlain
+    if (avatarOn && listenOk) DisposableEffect(Unit) {
+        val started = AudioReactive.start()
+        if (!started) vm.message = "Tu teléfono no deja leer la música; el avatar baila al ritmo normal"
+        onDispose { if (started) AudioReactive.stop() }
+    }
+    if (avatarOn) {
         AvatarCard(
             avatar = vm.activeAvatar, playing = vm.isPlaying,
             caption = if (l?.synced?.isNotEmpty() == true) "Modo avatar" else if (l?.instrumental == true) "Instrumental" else "Sin letra disponible",
             modifier = modifier, onClose = vm::toggleLyrics, onChange = { vm.avatarSheetOpen = true },
+            onEnableReactive = if (!listenOk) ({ askListen.launch(android.Manifest.permission.RECORD_AUDIO) }) else null,
             footer = if (l?.plain != null) ({
                 Text("Ver letra", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 4.dp).clip(CircleShape).clickable { showPlain = true }.padding(horizontal = 8.dp, vertical = 3.dp))

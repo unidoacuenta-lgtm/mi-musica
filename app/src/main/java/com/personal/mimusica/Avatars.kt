@@ -40,6 +40,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,8 +103,11 @@ object Avatars {
     val NEON_BOT = AvatarStyle("neon_bot", "Bot Neón", "Trap · Hip-Hop · Urbano", Color(0xFF3DF5FF), bpm = 140)
     val PIXEL_CAT = AvatarStyle("pixel_cat", "Gato DJ Pixel", "Retro · Instrumental", Color(0xFFFFC94D), bpm = 120)
 
+    /** Tu propio GIF (con el fondo quitado). */
+    val CUSTOM = AvatarStyle("custom", "Tu GIF", "Tu propio avatar", Color(0xFF8B7CFF), bpm = 120)
+
     val ALL = listOf(CHIBI, LOFI, NEON_BOT, PIXEL_CAT)
-    fun byId(id: String?): AvatarStyle? = ALL.firstOrNull { it.id == id }
+    fun byId(id: String?): AvatarStyle? = if (id == CUSTOM.id) CUSTOM.takeIf { CustomAvatar.frames != null } else ALL.firstOrNull { it.id == id }
 }
 
 /**
@@ -147,6 +156,7 @@ fun AvatarCard(
     onClose: (() -> Unit)? = null,
     onChange: () -> Unit,
     footer: (@Composable () -> Unit)? = null,
+    onEnableReactive: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(18.dp)
     Box(modifier.clip(shape).background(CardColor.copy(alpha = 0.86f)).border(1.dp, Color.White.copy(alpha = 0.07f), shape)) {
@@ -154,6 +164,11 @@ fun AvatarCard(
             Text(caption, color = Faint, fontSize = 11.sp, letterSpacing = 0.6.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 20.dp))
             AvatarFigure(avatar, playing, Modifier.weight(1f).fillMaxWidth())
+            if (onEnableReactive != null && !AudioReactive.active) {
+                Text("🎧 Que se mueva con la música", color = avatar.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(bottom = 4.dp).clip(CircleShape).background(avatar.accent.copy(alpha = 0.12f))
+                        .clickable(onClick = onEnableReactive).padding(horizontal = 10.dp, vertical = 4.dp))
+            }
             RhythmVisualizer(playing, avatar.accent, avatar.bpm, Modifier.fillMaxWidth().height(26.dp).padding(horizontal = 6.dp))
             Spacer(Modifier.height(6.dp))
             Row(
@@ -180,6 +195,7 @@ fun AvatarCard(
 /** El personaje: animación propia (GIF/WebP) si el avatar tiene [AvatarStyle.asset], o el dibujo animado. */
 @Composable
 fun AvatarFigure(avatar: AvatarStyle, playing: Boolean, modifier: Modifier) {
+    if (avatar.id == Avatars.CUSTOM.id) { CustomAvatarPlayer(playing, modifier); return }
     if (avatar.asset != null) {
         val ctx = LocalContext.current
         AsyncImage(avatar.asset, avatar.name, AnimatedImages.loader(ctx), modifier, contentScale = ContentScale.Fit)
@@ -202,12 +218,14 @@ fun RhythmVisualizer(playing: Boolean, color: Color, bpm: Int, modifier: Modifie
     val d = rememberDance(playing, bpm)
     Canvas(modifier) {
         val p = d.phase.value; val a = d.amp.value; val s = d.slow.value
+        val real = if (AudioReactive.active) AudioReactive.bands else null
         val gap = size.width / bars
         val w = gap * 0.55f
         for (i in 0 until bars) {
             val k = i.toFloat()
-            val beat = abs(sin(p + k * 0.55f)) * (0.55f + 0.45f * abs(sin(s * 2 + k * 1.7f)))
-            val h = size.height * (0.12f + 0.88f * beat * a + 0.06f * (1 - a) * abs(sin(s + k)))
+            val beat = if (real != null && real.isNotEmpty()) real[(i * real.size / bars).coerceIn(0, real.size - 1)]
+                else abs(sin(p + k * 0.55f)) * (0.55f + 0.45f * abs(sin(s * 2 + k * 1.7f)))
+            val h = size.height * (0.12f + 0.88f * beat * (if (real != null) 1f else a) + 0.06f * (1 - a) * abs(sin(s + k)))
             val x = i * gap + (gap - w) / 2
             drawRoundRect(
                 Brush.verticalGradient(listOf(color.copy(alpha = 0.85f), color.copy(alpha = 0.25f)), startY = size.height - h, endY = size.height),
@@ -229,6 +247,9 @@ fun AvatarSelectorSheet(
     onPick: (String) -> Unit,
     onAlways: (Boolean) -> Unit,
     onDismiss: () -> Unit,
+    importing: Float? = null,
+    onPickGif: () -> Unit = {},
+    onCustomBg: (Boolean) -> Unit = {},
 ) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -261,7 +282,36 @@ fun AvatarSelectorSheet(
                     }
                 }
             }
+            // ---- Tu propio GIF (p. ej. tu avatar de Roblox bailando) ----
             Spacer(Modifier.height(8.dp))
+            Text("Tu propio avatar", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text("Sube un GIF (por ejemplo tu avatar de Roblox bailando) y la app le quita el fondo.", color = Faint, fontSize = 12.sp)
+            val custom = CustomAvatar.frames
+            if (importing != null) {
+                Spacer(Modifier.height(8.dp))
+                Text("Quitando el fondo… ${(importing * 100).toInt()}%", color = Faint, fontSize = 12.sp)
+                androidx.compose.material3.LinearProgressIndicator(progress = { importing }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    color = Avatars.CUSTOM.accent, trackColor = Color.White.copy(alpha = 0.08f))
+            } else if (custom != null) {
+                AvatarOption(
+                    selected = choice == Avatars.CUSTOM.id, accent = Avatars.CUSTOM.accent, title = "Tu GIF",
+                    subtitle = when (custom.method) { "liso" -> "Fondo quitado"; "ia" -> "Fondo quitado con IA"; "sin-ia" -> "No se pudo quitar el fondo"; else -> "Con su fondo original" },
+                    badge = null, onClick = { onPick(Avatars.CUSTOM.id) },
+                ) {
+                    Box(Modifier.size(58.dp).clip(RoundedCornerShape(14.dp)).background(CardColor)) {
+                        CustomAvatarPlayer(playing = true, modifier = Modifier.fillMaxSize().padding(3.dp))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallAction("Cambiar GIF", onPickGif)
+                    if (custom.removedBg) SmallAction("Dejar el fondo") { onCustomBg(false) } else SmallAction("Quitar el fondo") { onCustomBg(true) }
+                }
+            } else {
+                Spacer(Modifier.height(8.dp))
+                SmallAction("+ Subir un GIF", onPickGif)
+            }
+
+            Spacer(Modifier.height(12.dp))
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardColor).clickable { onAlways(!always) }.padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -274,6 +324,28 @@ fun AvatarSelectorSheet(
             }
         }
     }
+}
+
+@Composable
+private fun SmallAction(label: String, onClick: () -> Unit) {
+    Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(vertical = 4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
+            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp))
+}
+
+/** Reproduce los cuadros del GIF propio; con música real, va más rápido cuando hay más energía. */
+@Composable
+fun CustomAvatarPlayer(playing: Boolean, modifier: Modifier) {
+    val f = CustomAvatar.frames ?: return
+    var i by remember(f) { mutableIntStateOf(0) }
+    LaunchedEffect(f, playing) {
+        while (playing && f.frames.size > 1) {
+            val speed = if (AudioReactive.active) (0.7f + AudioReactive.level * 0.8f) else 1f
+            delay((f.delays[i] / speed).toLong().coerceAtLeast(16))
+            i = (i + 1) % f.frames.size
+        }
+    }
+    androidx.compose.foundation.Image(f.frames[i.coerceIn(0, f.frames.lastIndex)], "Tu avatar", modifier, contentScale = ContentScale.Fit)
 }
 
 @Composable
@@ -319,7 +391,13 @@ private fun rememberDance(playing: Boolean, bpm: Int): Dance {
     val period = (120_000 / bpm.coerceIn(60, 200))
     val phase = tr.animateFloat(0f, TWO_PI, infiniteRepeatable(tween(period, easing = LinearEasing)), label = "phase")
     val slow = tr.animateFloat(0f, TWO_PI, infiniteRepeatable(tween(3600, easing = LinearEasing)), label = "slow")
-    val amp = animateFloatAsState(if (playing) 1f else 0f, tween(500), label = "amp")
+    val base = animateFloatAsState(if (playing) 1f else 0f, tween(500), label = "amp")
+    val amp = remember(base) {
+        derivedStateOf {
+            if (!AudioReactive.active) base.value
+            else base.value * (0.25f + 1.05f * AudioReactive.level + 0.35f * AudioReactive.kick).coerceIn(0f, 1.6f)
+        }
+    }
     return Dance(phase, slow, amp)
 }
 
