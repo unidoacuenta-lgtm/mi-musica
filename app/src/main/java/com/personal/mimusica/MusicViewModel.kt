@@ -186,7 +186,65 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     private var localPlayer: MediaPlayer? = null
     private var localPoll: Job? = null
 
+    // ---------- Audio focus: convivir con TikTok, videos y llamadas ----------
+    private val audioManager by lazy { getApplication<Application>().getSystemService(android.media.AudioManager::class.java) }
+    private var pausedByFocus = false
+    private var focusResumeJob: Job? = null
+    private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
+        viewModelScope.launch {
+            when (change) {
+                // Llamada, video, nota de voz: pausar y seguir solos cuando terminen
+                android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, android.media.AudioManager.AUDIOFOCUS_LOSS -> {
+                    if (isPlaying && !(current?.source == Source.SPOTIFY && spotifyExternal)) {
+                        pausedByFocus = true; togglePlay()
+                        if (change == android.media.AudioManager.AUDIOFOCUS_LOSS) waitOthersThenResume()
+                    }
+                }
+                android.media.AudioManager.AUDIOFOCUS_GAIN -> resumeAfterFocus()
+                // Notificación o GPS hablando: la música sigue
+                else -> {}
+            }
+        }
+    }
+    private val focusRequest by lazy {
+        android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+    }
+    private fun resumeAfterFocus() {
+        focusResumeJob?.cancel()
+        if (pausedByFocus && !isPlaying && current != null) { pausedByFocus = false; togglePlay() }
+        pausedByFocus = false
+    }
+    /** Otra app tomó el audio "para siempre" (p. ej. TikTok): cuando deje de sonar, seguimos (hasta 30 min después). */
+    private fun waitOthersThenResume() {
+        focusResumeJob?.cancel()
+        focusResumeJob = viewModelScope.launch {
+            var quiet = 0
+            repeat(30 * 60 / 2) {
+                delay(2000)
+                if (!pausedByFocus || isPlaying) return@launch
+                quiet = if (audioManager.isMusicActive) 0 else quiet + 1
+                if (quiet >= 2) { resumeAfterFocus(); return@launch }
+            }
+            pausedByFocus = false
+        }
+    }
+
     init {
+        // Al empezar a sonar, Mi Música avisa a Android que tiene el audio (así las demás apps y llamadas nos pausan bien)
+        viewModelScope.launch {
+            snapshotFlow { isPlaying }.collect { playing ->
+                if (playing && !(current?.source == Source.SPOTIFY && spotifyExternal)) {
+                    pausedByFocus = false; focusResumeJob?.cancel()
+                    runCatching { audioManager.requestAudioFocus(focusRequest) }
+                }
+            }
+        }
         Look.load(prefs)
         checkForUpdates(manual = false)
         loadRecs(force = false)
@@ -541,6 +599,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         val p = providers.getValue(t.source)
         wakePlayers()
         if (isPlaying) { userPaused = true; p.pause() } else { userPaused = false; p.resume() }
+        if (!pausedByFocus) focusResumeJob?.cancel()
     }
 
     fun seek(ms: Long) {
