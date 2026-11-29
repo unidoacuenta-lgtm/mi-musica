@@ -63,6 +63,20 @@ class PlaybackService : Service() {
 
     private val vm get() = controller?.get()
 
+    // YouTube, SoundCloud y Spotify (dentro de la app) suenan en reproductores web. Con la pantalla apagada,
+    // entre una canción y otra no hay audio y el teléfono se dormiría antes de cargar la siguiente:
+    // mantenemos la CPU despierta mientras suenan y 90 s después (para pasar de canción), luego se suelta sola.
+    private val wakeLock by lazy {
+        (getSystemService(POWER_SERVICE) as android.os.PowerManager)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "MiMusica:reproduccion").apply { setReferenceCounted(false) }
+    }
+    private var lockOn = false
+    private fun updateLock(on: Boolean) {
+        if (on == lockOn) return
+        lockOn = on
+        runCatching { wakeLock.acquire(if (on) 3 * 60 * 60 * 1000L else 90_000L) }
+    }
+
     // Audífonos/bocina Bluetooth desconectados (o se quitan los audífonos con cable): pausar, como cualquier reproductor
     private val noisy = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context?, i: Intent?) {
@@ -120,6 +134,7 @@ class PlaybackService : Service() {
         val m = vm
         val t = m?.current
         val playing = m?.isPlaying == true
+        updateLock(t != null && t.source != Source.LOCAL && !(t.source == Source.SPOTIFY && m?.spotifyExternal == true) && (playing || m?.busy == true))
 
         // Con Spotify, la app de Spotify ya muestra sus controles (tarjeta de música / pantalla de bloqueo).
         // Para no salir duplicados, Mi Música apaga los suyos y deja solo un aviso mínimo y silencioso
@@ -196,6 +211,7 @@ class PlaybackService : Service() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(noisy) }
+        runCatching { if (wakeLock.isHeld) wakeLock.release() }
         instance = null
         scope.cancel()
         session.release()

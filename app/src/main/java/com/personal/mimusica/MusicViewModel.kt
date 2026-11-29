@@ -189,13 +189,16 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
     // ---------- Audio focus: convivir con TikTok, videos y llamadas ----------
     private val audioManager by lazy { getApplication<Application>().getSystemService(android.media.AudioManager::class.java) }
     private var pausedByFocus = false
+    private var lastTrackStart = 0L
     private var focusResumeJob: Job? = null
     private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
         viewModelScope.launch {
             when (change) {
                 // Llamada, video, nota de voz: pausar y seguir solos cuando terminen
                 android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, android.media.AudioManager.AUDIOFOCUS_LOSS -> {
-                    if (isPlaying && !(current?.source == Source.SPOTIFY && spotifyExternal)) {
+                    // Al cambiar de canción el propio reproductor web puede pedir el audio: eso no es otra app
+                    val ownTransition = SystemClock.elapsedRealtime() - lastTrackStart < 5000
+                    if (isPlaying && !ownTransition && !(current?.source == Source.SPOTIFY && spotifyExternal)) {
                         pausedByFocus = true; togglePlay()
                         if (change == android.media.AudioManager.AUDIOFOCUS_LOSS) waitOthersThenResume()
                     }
@@ -583,6 +586,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         val t = queue.getOrNull(i) ?: return
         val prev = current
         wakePlayers()
+        lastTrackStart = SystemClock.elapsedRealtime()
         userPaused = false
         watchEnd(t.ref)
         index = i
@@ -1267,7 +1271,25 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         if (!fx.setGlobal(on)) message = "Tu teléfono no permite ecualizar YouTube y SoundCloud"
     }
 
-    fun onPlayersReleased() { ytPlayer = null; scPlayer = null }
+    fun onPlayersReleased() {
+        ytPlayer = null; scPlayer = null
+        spWeb = null; spWebDevice = null; spotifyViaWeb = false
+        if (spWebState != "failed") spWebState = "off"
+    }
+
+    // Rearmar los reproductores si Android los cerró, y seguir con la misma canción
+    private var recovery: Triple<Int, Long, Boolean>? = null
+    fun prepareRecovery() { if (recovery == null && index >= 0) recovery = Triple(index, positionMs, isPlaying) }
+    fun recoverIfNeeded() {
+        val (i, pos, playing) = recovery ?: return
+        recovery = null
+        if (!playing) return
+        viewModelScope.launch {
+            delay(1500)
+            playIndex(i)
+            if (pos > 5000) { delay(4000); seek(pos) }
+        }
+    }
 
     override fun onCleared() {
         localPlayer?.release(); localPlayer = null

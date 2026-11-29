@@ -42,6 +42,13 @@ class MainActivity : ComponentActivity() {
         spWeb = SpotifyWebPlayer(this, vm) { vm.spotifyToken() }
         vm.spWeb = spWeb
         vm.initSpotifyWeb()
+        // Si Android cierra un reproductor, se rearman todos y la canción sigue donde iba
+        listOf(ytPlayer.webView, scPlayer.webView, spWeb.webView).forEach { w ->
+            (w as? BackgroundWebView)?.onGone = {
+                if (!isFinishing && !isDestroyed) { vm.prepareRecovery(); recreate() }
+            }
+        }
+        vm.recoverIfNeeded()
 
         // Permiso para mostrar los controles en la notificación (Android 13+)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&

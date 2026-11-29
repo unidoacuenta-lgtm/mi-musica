@@ -14,6 +14,21 @@ import org.json.JSONObject
 
 /** WebView que sigue sonando cuando la app pasa a segundo plano o se apaga la pantalla. */
 class BackgroundWebView(context: Context) : WebView(context) {
+    /** Android cerró el proceso del reproductor (pasa a veces con la pantalla apagada): avisamos para rearmarlo */
+    var onGone: (() -> Unit)? = null
+
+    init {
+        // Que Android NO baje la prioridad del reproductor cuando no se ve (pantalla apagada / app en segundo plano)
+        setRendererPriorityPolicy(RENDERER_PRIORITY_IMPORTANT, false)
+        webViewClient = object : android.webkit.WebViewClient() {
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                Log.w("MiMusica", "Reproductor web cerrado por Android (crash=${detail.didCrash()})")
+                Handler(Looper.getMainLooper()).post { onGone?.invoke() }
+                return true // sin esto, la app entera se cerraría
+            }
+        }
+    }
+
     /** true = la vista no recibe toques (pasan a lo que está detrás); los controles son los de Mi Música */
     var passTouches = false
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean = if (passTouches) false else super.dispatchTouchEvent(event)
