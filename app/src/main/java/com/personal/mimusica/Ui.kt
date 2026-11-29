@@ -270,6 +270,13 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, init
 
             // Panel "Añadir a playlist" (encima de todo)
             AddSheet(vm)
+
+            // Menú para elegir el avatar
+            if (vm.avatarSheetOpen) AvatarSelectorSheet(
+                choice = vm.avatarChoice, autoResolved = vm.avatarAuto, always = vm.avatarAlways,
+                onPick = { vm.setAvatar(it); vm.avatarSheetOpen = false }, onAlways = vm::setAvatarAlwaysOn,
+                onDismiss = { vm.avatarSheetOpen = false },
+            )
         }
     }
 }
@@ -1125,7 +1132,8 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
             }
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
-                Pill(Icons.Rounded.Lyrics, "Letra", vm.showLyrics, vm::toggleLyrics)
+                if (vm.showLyrics && vm.avatarShown) Pill(Icons.Rounded.Face, "Avatar: ${vm.avatarLabel}", true) { vm.avatarSheetOpen = true }
+                else Pill(Icons.Rounded.Lyrics, "Letra", vm.showLyrics, vm::toggleLyrics)
                 Pill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", false) { vm.openAddSheet(t) }
                 Pill(Icons.Rounded.AllInclusive, "Autoplay", vm.autoplay, vm::toggleAutoplay)
             }
@@ -1203,6 +1211,19 @@ private fun Pill(icon: ImageVector, label: String, on: Boolean, onClick: () -> U
 @Composable
 private fun LyricsPanel(vm: MusicViewModel, modifier: Modifier) {
     val l = vm.lyrics
+    var showPlain by remember(l) { mutableStateOf(false) }
+    if (vm.avatarShown && !showPlain) {
+        AvatarCard(
+            avatar = vm.activeAvatar, playing = vm.isPlaying,
+            caption = if (l?.synced?.isNotEmpty() == true) "Modo avatar" else if (l?.instrumental == true) "Instrumental" else "Sin letra disponible",
+            modifier = modifier, onClose = vm::toggleLyrics, onChange = { vm.avatarSheetOpen = true },
+            footer = if (l?.plain != null) ({
+                Text("Ver letra", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 4.dp).clip(CircleShape).clickable { showPlain = true }.padding(horizontal = 8.dp, vertical = 3.dp))
+            }) else null,
+        )
+        return
+    }
     Box(
         modifier.clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.06f))
             .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(18.dp)),
@@ -1210,107 +1231,12 @@ private fun LyricsPanel(vm: MusicViewModel, modifier: Modifier) {
     ) {
         when {
             vm.lyricsLoading -> CircularProgressIndicator(Modifier.size(24.dp), color = Accent, strokeWidth = 2.dp)
-            l == null -> NoLyricsDancer(vm, "Esta canción no tiene letra… ¡a bailar!")
-            l.synced.isNotEmpty() -> SyncedLyrics(vm, l.synced)
-            l.plain != null -> Text(
+            l != null && l.synced.isNotEmpty() -> SyncedLyrics(vm, l.synced)
+            l?.plain != null -> Text(
                 l.plain, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp,
                 modifier = Modifier.fillMaxSize().fadeEdges().verticalScroll(rememberScrollState()).padding(14.dp),
             )
-            else -> NoLyricsDancer(vm, "♪ Instrumental ♪")
-        }
-    }
-}
-
-@Composable
-private fun NoLyricsDancer(vm: MusicViewModel, caption: String) {
-    Column(Modifier.fillMaxSize().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        DancingAvatar(vm.isPlaying, vm.current?.source?.color ?: Accent, Modifier.weight(1f).fillMaxWidth())
-        Text(caption, color = TextFaint, fontSize = 12.sp, textAlign = TextAlign.Center)
-    }
-}
-
-/**
- * Muñequito con audífonos que baila al ritmo (≈118 bpm) cuando una canción no tiene letra.
- * Se queda quieto (respirando) cuando la música está en pausa.
- */
-@Composable
-private fun DancingAvatar(playing: Boolean, color: Color, modifier: Modifier) {
-    val beat = rememberInfiniteTransition(label = "dance")
-    val phase by beat.animateFloat(0f, (2 * Math.PI).toFloat(),
-        infiniteRepeatable(tween(1016, easing = LinearEasing)), label = "phase")
-    val slow by beat.animateFloat(0f, (2 * Math.PI).toFloat(),
-        infiniteRepeatable(tween(3200, easing = LinearEasing)), label = "slow")
-    val amp by animateFloatAsState(if (playing) 1f else 0f, tween(500), label = "amp")
-    val skin = Color(0xFFFFE3CC)
-    val dark = Color(0xFF14102B)
-    Canvas(modifier) {
-        val u = kotlin.math.min(size.width, size.height) / 200f   // unidad: el muñeco mide ~200u
-        val sin = kotlin.math.sin(phase)
-        val cos = kotlin.math.cos(phase)
-        val bounce = kotlin.math.abs(sin) * 10f * u * amp + kotlin.math.sin(slow) * 1.5f * u * (1 - amp)
-        val sway = sin * 7f * u * amp
-        val cx = size.width / 2
-        val ground = size.height / 2 + 92f * u
-        val hipY = ground - 50f * u - bounce
-        val shoulderY = hipY - 52f * u
-        val headY = shoulderY - 32f * u
-        val hipX = cx + sway
-        val shX = cx + sway * 0.4f
-        val limb = 11f * u
-
-        // Sombra en el piso
-        drawOval(Color.Black.copy(alpha = 0.25f), topLeft = Offset(cx - 34f * u, ground - 4f * u), size = Size(68f * u, 10f * u))
-
-        // Piernas: pasito de un lado a otro
-        val liftL = kotlin.math.max(0f, sin) * 12f * u * amp
-        val liftR = kotlin.math.max(0f, -sin) * 12f * u * amp
-        drawLine(dark, Offset(hipX - 10f * u, hipY), Offset(cx - 18f * u + sway * 0.5f, ground - liftL), limb, StrokeCap.Round)
-        drawLine(dark, Offset(hipX + 10f * u, hipY), Offset(cx + 18f * u + sway * 0.5f, ground - liftR), limb, StrokeCap.Round)
-        drawLine(Color.White, Offset(cx - 24f * u + sway * 0.5f, ground - liftL), Offset(cx - 12f * u + sway * 0.5f, ground - liftL), 9f * u, StrokeCap.Round)
-        drawLine(Color.White, Offset(cx + 12f * u + sway * 0.5f, ground - liftR), Offset(cx + 24f * u + sway * 0.5f, ground - liftR), 9f * u, StrokeCap.Round)
-
-        // Brazos: uno arriba y otro abajo, se alternan con el ritmo
-        val aL = Math.toRadians((-150 + 55 * sin * amp - 20 * (1 - amp)).toDouble())
-        val aR = Math.toRadians((-30 + 55 * sin * amp + 20 * (1 - amp)).toDouble())
-        val arm = 44f * u
-        fun hand(a: Double, x: Float) = Offset(x + (kotlin.math.cos(a) * arm).toFloat(), shoulderY + 8f * u + (kotlin.math.sin(a) * arm).toFloat())
-        val hl = hand(aL, shX - 22f * u); val hr = hand(aR, shX + 22f * u)
-        drawLine(color, Offset(shX - 22f * u, shoulderY + 8f * u), hl, limb, StrokeCap.Round)
-        drawLine(color, Offset(shX + 22f * u, shoulderY + 8f * u), hr, limb, StrokeCap.Round)
-        drawCircle(skin, 7f * u, hl); drawCircle(skin, 7f * u, hr)
-
-        // Cuerpo (playera del color de la app que suena)
-        drawRoundRect(
-            Brush.verticalGradient(listOf(color, color.copy(alpha = 0.75f)), startY = shoulderY, endY = hipY + 6f * u),
-            topLeft = Offset(shX - 26f * u, shoulderY), size = Size(52f * u + (hipX - shX), hipY - shoulderY + 8f * u),
-            cornerRadius = CornerRadius(18f * u),
-        )
-        drawCircle(Color.White.copy(alpha = 0.85f), 5f * u, Offset(shX, shoulderY + 22f * u)) // notita en la playera
-
-        // Cabeza que se mueve al ritmo
-        rotate(degrees = sin * 12f * amp, pivot = Offset(shX, shoulderY)) {
-            val hc = Offset(shX, headY)
-            drawCircle(skin, 26f * u, hc)
-            // Ojos (parpadean de vez en cuando) y sonrisa
-            val blink = if (kotlin.math.sin(slow * 3) > 0.97f) 0.2f else 1f
-            drawOval(dark, Offset(hc.x - 11f * u, hc.y - 6f * u), Size(6f * u, 9f * u * blink))
-            drawOval(dark, Offset(hc.x + 5f * u, hc.y - 6f * u), Size(6f * u, 9f * u * blink))
-            drawArc(dark, 20f, 140f, false, Offset(hc.x - 10f * u, hc.y), Size(20f * u, 14f * u), style = Stroke(3f * u, cap = StrokeCap.Round))
-            // Audífonos
-            drawArc(dark, 180f, 180f, false, Offset(hc.x - 30f * u, hc.y - 32f * u), Size(60f * u, 56f * u), style = Stroke(6f * u, cap = StrokeCap.Round))
-            drawRoundRect(color, Offset(hc.x - 36f * u, hc.y - 6f * u), Size(13f * u, 22f * u), CornerRadius(6f * u))
-            drawRoundRect(color, Offset(hc.x + 23f * u, hc.y - 6f * u), Size(13f * u, 22f * u), CornerRadius(6f * u))
-        }
-
-        // Notas musicales que suben
-        if (amp > 0.05f) for (k in 0 until 3) {
-            val t = ((phase / (2 * Math.PI).toFloat()) * 0.5f + k / 3f + slow / (2 * Math.PI).toFloat() * 0.5f) % 1f
-            val nx = cx + (if (k % 2 == 0) -1 else 1) * (52f + 10f * k) * u + kotlin.math.sin(t * 6.28f + k) * 6f * u
-            val ny = headY + 10f * u - t * 90f * u
-            val a = (1f - t) * amp
-            drawCircle(Color.White.copy(alpha = a), 5f * u, Offset(nx, ny))
-            drawLine(Color.White.copy(alpha = a), Offset(nx + 4.5f * u, ny), Offset(nx + 4.5f * u, ny - 16f * u), 2.5f * u)
-            drawLine(Color.White.copy(alpha = a), Offset(nx + 4.5f * u, ny - 16f * u), Offset(nx + 11f * u, ny - 12f * u), 2.5f * u, StrokeCap.Round)
+            else -> Text("♪", color = TextFaint)
         }
     }
 }
@@ -2386,6 +2312,21 @@ private fun SettingsScreen(vm: MusicViewModel, onBack: () -> Unit, onEq: () -> U
                     Column(Modifier.weight(1f)) {
                         Text("Personalizar", color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         Text("Fondo, foto, colores, vidrio y nombre", color = TextDim, fontSize = 13.sp)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, tint = TextDim)
+                }
+            }
+            item {
+                Row(
+                    Modifier.fillMaxWidth().glass().clickable { vm.avatarSheetOpen = true }.padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Face, null, tint = TextMain)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Avatar sin letra", color = TextMain, fontWeight = FontWeight.SemiBold)
+                        Text(if (vm.avatarChoice == Avatars.AUTO) "Automático (según el género)" else vm.activeAvatar.name,
+                            color = TextDim, fontSize = 13.sp)
                     }
                     Icon(Icons.Rounded.ChevronRight, null, tint = TextDim)
                 }

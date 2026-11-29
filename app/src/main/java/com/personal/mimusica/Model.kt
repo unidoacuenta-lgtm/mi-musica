@@ -195,6 +195,15 @@ class Prefs(context: Context) {
         get() = p.getString("look", "")!!
         set(v) = p.edit().putString("look", v).apply()
 
+    /** Avatar cuando no hay letra: "auto" (según el género) o el id de un avatar. */
+    var avatarChoice: String
+        get() = p.getString("avatar", "auto")!!
+        set(v) = p.edit().putString("avatar", v).apply()
+    /** Mostrar el avatar aunque la canción tenga letra (modo avatar). */
+    var avatarAlways: Boolean
+        get() = p.getBoolean("avatar_always", false)
+        set(v) = p.edit().putBoolean("avatar_always", v).apply()
+
     /** Reproducir Spotify dentro de Mi Música (sin abrir la app de Spotify). */
     var spotifyInApp: Boolean
         get() = p.getBoolean("sp_inapp", true)

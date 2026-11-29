@@ -119,6 +119,22 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
 
     // ---------- Letras ----------
     var showLyrics by mutableStateOf(prefs.showLyrics)
+
+    // ---------- Avatares animados (cuando no hay letra) ----------
+    var avatarChoice by mutableStateOf(prefs.avatarChoice)
+    var avatarAlways by mutableStateOf(prefs.avatarAlways)
+    var avatarSheetOpen by mutableStateOf(false)
+    /** Géneros del artista que suena (de Spotify) o una pista por el título. */
+    var currentGenre by mutableStateOf<String?>(null)
+    private val genreCache = HashMap<String, String?>()
+    fun setAvatar(id: String) { avatarChoice = id; prefs.avatarChoice = id }
+    fun setAvatarAlwaysOn(on: Boolean) { avatarAlways = on; prefs.avatarAlways = on }
+    val avatarAuto: AvatarStyle get() = getAvatarByGenre(currentGenre)
+    val activeAvatar: AvatarStyle get() = if (avatarChoice == Avatars.AUTO) avatarAuto else Avatars.byId(avatarChoice) ?: avatarAuto
+    val avatarLabel: String get() = if (avatarChoice == Avatars.AUTO) "Auto" else activeAvatar.name
+    /** ¿La tarjeta de la letra muestra el avatar? (sin letra sincronizada, o modo avatar) */
+    val avatarShown: Boolean get() = !lyricsLoading && (avatarAlways || lyrics?.synced.isNullOrEmpty())
+
         private set
     var lyrics by mutableStateOf<Lyrics?>(null)
         private set
@@ -258,6 +274,10 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
                 PlaybackService.sync(getApplication(), this@MusicViewModel)
             }
         }
+        // Género de la canción (para el avatar automático): solo cuando la tarjeta de la letra está abierta
+        viewModelScope.launch {
+            snapshotFlow { current?.ref to showLyrics }.collect { (_, show) -> resolveGenre(fetch = show) }
+        }
         // Letra de la canción actual
         viewModelScope.launch {
             snapshotFlow { current?.ref to showLyrics }.collect { (_, show) -> if (show) loadLyrics() }
@@ -316,6 +336,19 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
                 }.forEach { it.await() }
             }
             searching = false
+        }
+    }
+
+    private fun resolveGenre(fetch: Boolean) {
+        val t = current ?: run { currentGenre = null; return }
+        val artist = PlayLog.primaryArtist(t).lowercase()
+        val guess = guessGenreFromText("${t.title} ${t.artist}")
+        currentGenre = genreCache[artist] ?: guess
+        if (!fetch || artist.isBlank() || genreCache.containsKey(artist) || !(spotify.isConfigured && spotify.isLoggedIn)) return
+        viewModelScope.launch {
+            val g = runCatching { spotify.findArtist(PlayLog.primaryArtist(t))?.genres?.joinToString(", ") }.getOrNull()?.ifBlank { null }
+            genreCache[artist] = g
+            if (current?.ref == t.ref && g != null) currentGenre = g
         }
     }
 
