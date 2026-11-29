@@ -104,6 +104,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.rememberScrollState
@@ -626,6 +628,12 @@ private fun RecRow(vm: MusicViewModel, sec: RecSection) {
     }
 }
 
+@Composable
+private fun Cover(t: Track, modifier: Modifier) {
+    val m = modifier.aspectRatio(1f).shadow(40.dp, RoundedCornerShape(22.dp), spotColor = t.source.color)
+    if (t.source == Source.YOUTUBE) YouTubeCover(t, m) else Artwork(t, m, RoundedCornerShape(22.dp))
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecCard(vm: MusicViewModel, t: Track, sec: RecSection) {
@@ -833,27 +841,64 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
     var dragging by remember { mutableStateOf<Float?>(null) }
     // 0 = portada completa · 1 = portada a la izquierda y letra a la derecha
     val p by animateFloatAsState(if (vm.showLyrics) 1f else 0f, tween(520, easing = FastOutSlowInEasing), label = "lyrics")
-    // Deslizar la portada: izquierda = siguiente, derecha = anterior
+    // Deslizar la portada (como un carrusel): izquierda = siguiente, derecha = anterior.
+    // Mientras deslizas, entra la portada de la canción que sigue (o la anterior) desde el lado.
     val swipe = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    var stepPx by remember { mutableStateOf(1f) }
+    val nextT = vm.queue.getOrNull(vm.index + 1)
+    val prevT = vm.queue.getOrNull(vm.index - 1)
+    val nextNow by rememberUpdatedState(nextT)
+    val prevNow by rememberUpdatedState(prevT)
+    val refNow by rememberUpdatedState(t.ref)
     LaunchedEffect(t.ref) { swipe.snapTo(0f) }
     val swipeMod = Modifier
         .offset { IntOffset(swipe.value.roundToInt(), 0) }
-        .graphicsLayer { rotationZ = swipe.value / 60f; alpha = 1f - (kotlin.math.abs(swipe.value) / (size.width * 1.4f)).coerceIn(0f, 0.6f) }
-        .pointerInput(t.ref) {
+        .graphicsLayer {
+            val prog = (kotlin.math.abs(swipe.value) / stepPx).coerceIn(0f, 1f)
+            val sc = 1f - 0.1f * prog
+            scaleX = sc; scaleY = sc
+            rotationZ = swipe.value / stepPx * 6f
+            alpha = 1f - 0.45f * prog
+        }
+        .pointerInput(Unit) {
+            val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+            var total = 0f
             detectHorizontalDragGestures(
+                onDragStart = { tracker.resetTracking(); total = 0f },
                 onDragEnd = {
-                    val w = size.width
+                    val v = tracker.calculateVelocity().x
+                    val x = swipe.value
+                    val step = stepPx
                     scope.launch {
+                        val wantNext = x < 0 && (x < -step * 0.3f || v < -1100f)
+                        val wantPrev = x > 0 && (x > step * 0.3f || v > 1100f)
+                        val from = refNow
                         when {
-                            swipe.value < -w * 0.25f -> { swipe.animateTo(-w * 1.2f, tween(180)); vm.next() }
-                            swipe.value > w * 0.25f -> { swipe.animateTo(w * 1.2f, tween(180)); vm.previousTrack() }
-                            else -> swipe.animateTo(0f, spring())
+                            wantNext && nextNow != null -> { swipe.animateTo(-step, tween(230, easing = FastOutSlowInEasing)); vm.next() }
+                            wantPrev && prevNow != null -> { swipe.animateTo(step, tween(230, easing = FastOutSlowInEasing)); vm.previousTrack() }
+                            else -> {
+                                // No hay canción de ese lado: regresa con rebote (y si es "siguiente" con autoplay, la busca)
+                                swipe.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 420f))
+                                if (wantNext && vm.autoplay) vm.next()
+                                return@launch
+                            }
                         }
+                        // Por si la canción no cambió (sin conexión, etc.): la portada vuelve a su lugar
+                        delay(1500)
+                        if (refNow == from) swipe.animateTo(0f, spring(dampingRatio = 0.7f, stiffness = 380f))
                     }
                 },
-                onDragCancel = { scope.launch { swipe.animateTo(0f, spring()) } },
-            ) { change, amount -> change.consume(); scope.launch { swipe.snapTo(swipe.value + amount) } }
+                onDragCancel = { scope.launch { swipe.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 420f)) } },
+            ) { change, amount ->
+                change.consume()
+                // Sin canción de ese lado se siente "pesado" (resistencia)
+                val hasTarget = if (swipe.value + amount < 0) nextNow != null else prevNow != null
+                val d = if (hasTarget) amount else amount * 0.3f
+                total += d
+                tracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(total, 0f))
+                scope.launch { swipe.snapTo(swipe.value + d) }
+            }
         }
     // Bloquea los toques: sin esto, tocar un hueco de esta pantalla tocaba la lista de canciones de atrás
     Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
@@ -891,10 +936,23 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
                                 .background(Color.Black).onGloballyPositioned { slot.bounds = it.boundsInRoot() }
                         )
                         DisposableEffect(Unit) { onDispose { slot.bounds = null } }
-                    } else if (t.source == Source.YOUTUBE) {
-                        YouTubeCover(t, artMod.then(swipeMod).aspectRatio(1f).shadow(40.dp, RoundedCornerShape(22.dp), spotColor = t.source.color))
                     } else {
-                        Artwork(t, artMod.then(swipeMod).aspectRatio(1f).shadow(40.dp, RoundedCornerShape(22.dp), spotColor = t.source.color), RoundedCornerShape(22.dp))
+                        val density = LocalDensity.current
+                        val step = with(density) { (artW + 28.dp).toPx() }
+                        SideEffect { stepPx = step }
+                        // Portada que entra desde el lado mientras deslizas
+                        val dx = swipe.value
+                        val side = if (dx < 0) nextT else if (dx > 0) prevT else null
+                        if (side != null && p < 0.01f) {
+                            val nOff = if (dx < 0) dx + step else dx - step
+                            Cover(side, artMod.offset { IntOffset(nOff.roundToInt(), 0) }.graphicsLayer {
+                                val prog = (kotlin.math.abs(dx) / step).coerceIn(0f, 1f)
+                                val sc = 0.88f + 0.12f * prog
+                                scaleX = sc; scaleY = sc; alpha = 0.35f + 0.65f * prog
+                                rotationZ = if (dx < 0) (1f - prog) * 6f else -(1f - prog) * 6f
+                            })
+                        }
+                        Cover(t, artMod.then(if (p < 0.01f) swipeMod else Modifier))
                     }
                     if (p > 0.01f) {
                         LyricsPanel(
