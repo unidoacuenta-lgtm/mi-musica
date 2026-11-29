@@ -99,6 +99,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.lerp
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -827,7 +833,30 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
     var dragging by remember { mutableStateOf<Float?>(null) }
     // 0 = portada completa · 1 = portada a la izquierda y letra a la derecha
     val p by animateFloatAsState(if (vm.showLyrics) 1f else 0f, tween(520, easing = FastOutSlowInEasing), label = "lyrics")
-    Box(Modifier.fillMaxSize()) {
+    // Deslizar la portada: izquierda = siguiente, derecha = anterior
+    val swipe = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(t.ref) { swipe.snapTo(0f) }
+    val swipeMod = Modifier
+        .offset { IntOffset(swipe.value.roundToInt(), 0) }
+        .graphicsLayer { rotationZ = swipe.value / 60f; alpha = 1f - (kotlin.math.abs(swipe.value) / (size.width * 1.4f)).coerceIn(0f, 0.6f) }
+        .pointerInput(t.ref) {
+            detectHorizontalDragGestures(
+                onDragEnd = {
+                    val w = size.width
+                    scope.launch {
+                        when {
+                            swipe.value < -w * 0.25f -> { swipe.animateTo(-w * 1.2f, tween(180)); vm.next() }
+                            swipe.value > w * 0.25f -> { swipe.animateTo(w * 1.2f, tween(180)); vm.previousTrack() }
+                            else -> swipe.animateTo(0f, spring())
+                        }
+                    }
+                },
+                onDragCancel = { scope.launch { swipe.animateTo(0f, spring()) } },
+            ) { change, amount -> change.consume(); scope.launch { swipe.snapTo(swipe.value + amount) } }
+        }
+    // Bloquea los toques: sin esto, tocar un hueco de esta pantalla tocaba la lista de canciones de atrás
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
         GlassBackground(t.artwork, t.source.color, forceArtwork = Look.nowPlayingArtwork)
         Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -863,9 +892,9 @@ private fun NowPlayingScreen(vm: MusicViewModel, t: Track, slot: VideoSlot, onCl
                         )
                         DisposableEffect(Unit) { onDispose { slot.bounds = null } }
                     } else if (t.source == Source.YOUTUBE) {
-                        YouTubeCover(t, artMod.aspectRatio(1f).shadow(40.dp, RoundedCornerShape(22.dp), spotColor = t.source.color))
+                        YouTubeCover(t, artMod.then(swipeMod).aspectRatio(1f).shadow(40.dp, RoundedCornerShape(22.dp), spotColor = t.source.color))
                     } else {
-                        Artwork(t, artMod.aspectRatio(1f).shadow(40.dp, RoundedCornerShape(22.dp), spotColor = t.source.color), RoundedCornerShape(22.dp))
+                        Artwork(t, artMod.then(swipeMod).aspectRatio(1f).shadow(40.dp, RoundedCornerShape(22.dp), spotColor = t.source.color), RoundedCornerShape(22.dp))
                     }
                     if (p > 0.01f) {
                         LyricsPanel(

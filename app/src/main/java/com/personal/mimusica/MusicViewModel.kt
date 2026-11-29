@@ -570,6 +570,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
         if (index + 1 < queue.size || repeat == RepeatMode.ALL) next() else isPlaying = false
     }
 
+    /** Deslizar a la derecha: la canción anterior de la cola (no regresar al inicio de la actual). */
+    fun previousTrack() { if (index > 0) playIndex(index - 1) else seek(0) }
+
     fun previous() {
         if (positionMs > 3000 || index <= 0) seek(0) else playIndex(index - 1)
     }
