@@ -104,6 +104,16 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.launch
@@ -154,8 +164,8 @@ fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), strength0: Float = 
         )
 }
 
-private enum class Screen { HOME, PLAYLISTS, PLAYLIST, REMOTE, LIBRARY, SETTINGS, QUEUE, EQ, LOOK }
-private val TOP_LEVEL = setOf(Screen.HOME, Screen.PLAYLISTS, Screen.LIBRARY, Screen.SETTINGS)
+private enum class Screen { HOME, SEARCH, PLAYLISTS, PLAYLIST, REMOTE, LIBRARY, SETTINGS, QUEUE, EQ, LOOK }
+private val TOP_LEVEL = setOf(Screen.HOME, Screen.SEARCH, Screen.PLAYLISTS, Screen.SETTINGS)
 
 // ======================= App =======================
 
@@ -176,6 +186,11 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, init
         }
         fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
 
+        // Si se busca desde otro lado (historial, enlace compartido…), se abre la pestaña Buscar
+        var seenTick by remember { mutableIntStateOf(vm.searchTick) }
+        LaunchedEffect(vm.searchTick) {
+            if (vm.searchTick != seenTick) { seenTick = vm.searchTick; if (stack.last() != Screen.SEARCH) go(Screen.SEARCH) }
+        }
         LaunchedEffect(vm.message) {
             vm.message?.let { snackbar.showSnackbar(it); vm.message = null }
         }
@@ -207,8 +222,10 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, init
                     Crossfade(screen, label = "screen") { s ->
                         when (s) {
                             Screen.HOME -> HomeScreen(vm, onQueue = { go(Screen.QUEUE) }, onSettings = { go(Screen.SETTINGS) })
+                            Screen.SEARCH -> SearchScreen(vm, onQueue = { go(Screen.QUEUE) }, onSettings = { go(Screen.SETTINGS) })
                             Screen.PLAYLISTS -> PlaylistsScreen(vm, onOpen = { id -> openPlaylist = id; go(Screen.PLAYLIST) },
-                                onOpenRemote = { p -> vm.openRemotePlaylist(p); go(Screen.REMOTE) }, onSettings = { go(Screen.SETTINGS) })
+                                onOpenRemote = { p -> vm.openRemotePlaylist(p); go(Screen.REMOTE) }, onSettings = { go(Screen.SETTINGS) },
+                                onDownloads = { go(Screen.LIBRARY) })
                             Screen.PLAYLIST -> PlaylistDetailScreen(vm, openPlaylist, onBack = { back() })
                             Screen.REMOTE -> RemotePlaylistScreen(vm, onBack = { back() })
                             Screen.LIBRARY -> LibraryScreen(vm, onBack = { back() })
@@ -256,10 +273,10 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, init
     }
 }
 
-/** Barra de navegación inferior (Inicio · Playlists · Descargas · Ajustes). */
+/** Barra de navegación inferior (Inicio · Buscar · Biblioteca · Ajustes). */
 @Composable
 private fun BottomNav(screen: Screen, onSelect: (Screen) -> Unit) {
-    val sel = when (screen) { Screen.PLAYLIST, Screen.REMOTE -> Screen.PLAYLISTS; Screen.EQ, Screen.LOOK -> Screen.SETTINGS; Screen.QUEUE -> Screen.HOME; else -> screen }
+    val sel = when (screen) { Screen.PLAYLIST, Screen.REMOTE, Screen.LIBRARY -> Screen.PLAYLISTS; Screen.EQ, Screen.LOOK -> Screen.SETTINGS; Screen.QUEUE -> Screen.HOME; else -> screen }
     Row(
         Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp).fillMaxWidth().height(62.dp)
             .glass(RoundedCornerShape(22.dp)).background(Color(0x40120F22)),
@@ -267,8 +284,8 @@ private fun BottomNav(screen: Screen, onSelect: (Screen) -> Unit) {
     ) {
         listOf(
             Triple(Screen.HOME, Icons.Rounded.Home, "Inicio"),
-            Triple(Screen.PLAYLISTS, Icons.Rounded.LibraryMusic, "Playlists"),
-            Triple(Screen.LIBRARY, Icons.Rounded.DownloadForOffline, "Descargas"),
+            Triple(Screen.SEARCH, Icons.Rounded.Search, "Buscar"),
+            Triple(Screen.PLAYLISTS, Icons.Rounded.LibraryMusic, "Biblioteca"),
             Triple(Screen.SETTINGS, Icons.Rounded.Settings, "Ajustes"),
         ).forEach { (s, icon, label) ->
             val on = sel == s
@@ -333,8 +350,11 @@ private fun GlassBackground(artwork: String?, tint: Color?, forceArtwork: Boolea
 // ======================= Inicio / búsqueda =======================
 
 @Composable
-private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -> Unit) {
+private fun SearchScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -> Unit) {
     val focus = LocalFocusManager.current
+    val focusReq = remember { FocusRequester() }
+    // Al abrir Buscar sin nada escrito, el teclado sale solo
+    LaunchedEffect(Unit) { if (vm.query.isBlank()) runCatching { focusReq.requestFocus() } }
     val density = LocalDensity.current
     var focused by remember { mutableStateOf(false) }
     var field by remember { mutableStateOf(TextFieldValue(vm.query, TextRange(vm.query.length))) }
@@ -357,7 +377,7 @@ private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -
     val topPad = with(density) { headerH.toDp() }
 
     Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(scrollConn)) {
-        if (!vm.searchedOnce || vm.query.isBlank()) HomeEmpty(vm, onSettings, topPad) else Results(vm, topPad)
+        if (!vm.searchedOnce || vm.query.isBlank()) SearchIdle(vm, onSettings, topPad) else Results(vm, topPad)
 
         // ---- Encabezado: título + barra de búsqueda (+ filtros) ----
         Column(
@@ -368,8 +388,8 @@ private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -
         ) {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(Look.title, color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Spotify · SoundCloud · YouTube", color = TextFaint, fontSize = 13.sp)
+                    Text("Buscar", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    Text("En Spotify, SoundCloud y YouTube a la vez", color = TextFaint, fontSize = 13.sp)
                 }
                 GlassIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "Cola", onQueue, badge = vm.queue.size)
             }
@@ -386,7 +406,7 @@ private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -
                         cursorBrush = SolidColor(Accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); vm.search(field.text) }),
-                        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+                        modifier = Modifier.fillMaxWidth().focusRequester(focusReq).onFocusChanged { focused = it.isFocused },
                     )
                 }
                 if (vm.query.isNotEmpty()) {
@@ -545,13 +565,100 @@ private fun BatteryCard(vm: MusicViewModel, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun HomeEmpty(vm: MusicViewModel, onSettings: () -> Unit, top: Dp) {
+private fun SearchIdle(vm: MusicViewModel, onSettings: () -> Unit, top: Dp) {
     LazyColumn(contentPadding = PaddingValues(top = top + 6.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (vm.history.isNotEmpty()) item {
+            Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().glass().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Búsquedas recientes", color = TextMain, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text("Borrar", color = TextFaint, fontSize = 13.sp, modifier = Modifier.clickable { vm.clearHistory() })
+                }
+                Spacer(Modifier.height(10.dp))
+                FlowRowSimple(vm.history) { h ->
+                    Text(h, color = TextMain, fontSize = 14.sp,
+                        modifier = Modifier.glass(CircleShape, 0.8f).clickable { vm.search(h) }.padding(horizontal = 14.dp, vertical = 8.dp))
+                }
+            }
+        }
+        item { ServicesCard(vm, onSettings) }
+        item {
+            Text("Un solo buscador para las 3 apps: si una canción no está en una, aparece desde las otras. " +
+                "Aunque escribas con faltas, también busca lo corregido.\n" +
+                "También puedes pegar o compartir un enlace de Spotify, SoundCloud o YouTube.",
+                color = TextFaint, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 22.dp))
+        }
+    }
+}
+
+@Composable
+private fun ServicesCard(vm: MusicViewModel, onSettings: () -> Unit) {
+    key(vm.settingsVersion, vm.spotifyLoggedIn) {
+        Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().glass().clickable(onClick = onSettings).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Tus servicios", color = TextMain, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("Conectar ›", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+            StatusRow(Source.SPOTIFY, vm.spotify.isConfigured && vm.spotifyLoggedIn,
+                if (vm.spotifyLoggedIn) "Conectado" else "Falta iniciar sesión en Ajustes")
+            StatusRow(Source.SOUNDCLOUD, true, "Sin claves · busca dentro de SoundCloud")
+            StatusRow(Source.YOUTUBE, vm.youtube.isConfigured,
+                if (vm.youtube.isConfigured) "Búsqueda activa" else "Falta la clave en Ajustes")
+        }
+    }
+}
+
+// ======================= Inicio =======================
+
+@Composable
+private fun HomeScreen(vm: MusicViewModel, onQueue: () -> Unit, onSettings: () -> Unit) {
+    var filter by rememberSaveable { mutableStateOf<String?>(null) } // null = Todo
+    val src = filter?.let { Source.valueOf(it) }
+    fun ok(t: Track) = src == null || t.source == src
+    val recent = remember(vm.current?.ref, filter) { vm.recentTracks(12).filter(::ok).take(6) }
+    val sections = vm.recs.filter { it.id != "recent" }
+        .map { if (src == null) it else it.copy(tracks = it.tracks.filter(::ok)) }
+        .filter { it.tracks.size >= 3 }
+    val missing = !vm.spotifyLoggedIn || !vm.youtube.isConfigured
+
+    LazyColumn(contentPadding = PaddingValues(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // ---- Encabezado: tu nombre de app (Personalizar) + cola ----
+        item {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(Look.title, color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                GlassIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "Cola", onQueue, badge = vm.queue.size)
+            }
+        }
+        // ---- Filtros: Todo · Spotify · SoundCloud · YouTube ----
+        item {
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { HomeChip("Todo", null, filter == null) { filter = null } }
+                items(listOf(Source.SPOTIFY, Source.SOUNDCLOUD, Source.YOUTUBE)) { s ->
+                    HomeChip(s.label, s, filter == s.name) { filter = if (filter == s.name) null else s.name }
+                }
+            }
+        }
         if (vm.batteryLimited) item { BatteryCard(vm, Modifier.padding(horizontal = 16.dp)) }
+
+        // ---- Escuchado recientemente (cuadritos de 2 en 2) ----
+        if (recent.isNotEmpty()) {
+            item { Text("Escuchado recientemente", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp)) }
+            item {
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    recent.chunked(2).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEach { t -> RecentTile(vm, t, recent, Modifier.weight(1f)) }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
         // ---- Para ti ----
         item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Para ti", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Para ti", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (vm.recsLoading) CircularProgressIndicator(Modifier.size(20.dp), color = Accent, strokeWidth = 2.dp)
                 else IconButton(onClick = { vm.loadRecs(true) }) { Icon(Icons.Rounded.Refresh, "Actualizar", tint = TextDim) }
             }
@@ -567,49 +674,53 @@ private fun HomeEmpty(vm: MusicViewModel, onSettings: () -> Unit, top: Dp) {
                 Icon(Icons.Rounded.ChevronRight, null, tint = TextDim)
             }
         }
-        if (vm.recs.isEmpty()) item {
+        if (sections.isEmpty()) item {
             if (vm.recsLoading) RecPlaceholder()
             else Text(
-                "Escucha algunas canciones y aquí aparecerán recomendaciones para ti." +
+                if (src != null && vm.recs.isNotEmpty()) "Todavía no hay recomendaciones de ${src.label}. Escucha algo de ahí y aparecerán."
+                else "Escucha algunas canciones y aquí aparecerán recomendaciones para ti." +
                     if (!vm.youtube.isConfigured) " Con la clave de YouTube también verás las tendencias de tu país." else "",
                 color = TextFaint, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
-        items(vm.recs, key = { it.id }) { sec -> RecRow(vm, sec) }
+        items(sections, key = { it.id }) { sec -> RecRow(vm, sec) }
+        if (missing) item { ServicesCard(vm, onSettings) }
+    }
+}
 
-        if (vm.history.isNotEmpty()) item {
-            Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().glass().padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Búsquedas recientes", color = TextMain, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Text("Borrar", color = TextFaint, fontSize = 13.sp, modifier = Modifier.clickable { vm.clearHistory() })
-                }
-                Spacer(Modifier.height(10.dp))
-                FlowRowSimple(vm.history) { h ->
-                    Text(h, color = TextMain, fontSize = 14.sp,
-                        modifier = Modifier.glass(CircleShape, 0.8f).clickable { vm.search(h) }.padding(horizontal = 14.dp, vertical = 8.dp))
-                }
-            }
+@Composable
+private fun HomeChip(label: String, s: Source?, on: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (on) TextMain else Color.White.copy(alpha = 0.10f), label = "chip")
+    Row(
+        Modifier.height(38.dp).clip(CircleShape).background(bg)
+            .then(if (on) Modifier else Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape))
+            .clickable(onClick = onClick).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (s != null) { Box(Modifier.size(8.dp).clip(CircleShape).background(s.color)); Spacer(Modifier.width(7.dp)) }
+        Text(label, color = if (on) Color(0xFF14102B) else TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Cuadrito de "Escuchado recientemente": portada pequeña + título + artista, en vidrio. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RecentTile(vm: MusicViewModel, t: Track, list: List<Track>, modifier: Modifier) {
+    val shape = RoundedCornerShape(14.dp)
+    val playingThis = vm.current?.ref == t.ref
+    Row(
+        modifier.height(60.dp).glass(shape, 0.9f)
+            .then(if (playingThis) Modifier.border(1.dp, t.source.color.copy(alpha = 0.7f), shape) else Modifier)
+            .combinedClickable(onClick = { vm.playAll(list, list.indexOf(t).coerceAtLeast(0)) }, onLongClick = { vm.openAddSheet(t) }),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            Artwork(t, Modifier.size(60.dp), RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp))
+            Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { SourceDot(t.source, Modifier.size(7.dp)) }
         }
-        item {
-            key(vm.settingsVersion, vm.spotifyLoggedIn) {
-                Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().glass().clickable(onClick = onSettings).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Tus servicios", color = TextMain, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text("Conectar ›", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    }
-                    StatusRow(Source.SPOTIFY, vm.spotify.isConfigured && vm.spotifyLoggedIn,
-                        if (vm.spotifyLoggedIn) "Conectado" else "Falta iniciar sesión en Ajustes")
-                    StatusRow(Source.SOUNDCLOUD, vm.soundcloud.isConfigured,
-                        "Sin claves · busca dentro de SoundCloud")
-                    StatusRow(Source.YOUTUBE, vm.youtube.isConfigured,
-                        if (vm.youtube.isConfigured) "Búsqueda activa" else "Falta la clave en Ajustes")
-                }
-            }
-        }
-        item {
-            Text("Un solo buscador para las 3 apps: si una canción no está en una, aparece desde las otras.\n" +
-                "También puedes pegar o compartir un enlace de Spotify, SoundCloud o YouTube.",
-                color = TextFaint, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 22.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+            Text(t.title, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(t.artist, color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1098,13 +1209,107 @@ private fun LyricsPanel(vm: MusicViewModel, modifier: Modifier) {
     ) {
         when {
             vm.lyricsLoading -> CircularProgressIndicator(Modifier.size(24.dp), color = Accent, strokeWidth = 2.dp)
-            l == null -> Text("No encontré la letra de esta canción", color = TextFaint, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
+            l == null -> NoLyricsDancer(vm, "Esta canción no tiene letra… ¡a bailar!")
             l.synced.isNotEmpty() -> SyncedLyrics(vm, l.synced)
             l.plain != null -> Text(
                 l.plain, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp,
                 modifier = Modifier.fillMaxSize().fadeEdges().verticalScroll(rememberScrollState()).padding(14.dp),
             )
-            else -> Text("♪ Instrumental ♪", color = TextFaint)
+            else -> NoLyricsDancer(vm, "♪ Instrumental ♪")
+        }
+    }
+}
+
+@Composable
+private fun NoLyricsDancer(vm: MusicViewModel, caption: String) {
+    Column(Modifier.fillMaxSize().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        DancingAvatar(vm.isPlaying, vm.current?.source?.color ?: Accent, Modifier.weight(1f).fillMaxWidth())
+        Text(caption, color = TextFaint, fontSize = 12.sp, textAlign = TextAlign.Center)
+    }
+}
+
+/**
+ * Muñequito con audífonos que baila al ritmo (≈118 bpm) cuando una canción no tiene letra.
+ * Se queda quieto (respirando) cuando la música está en pausa.
+ */
+@Composable
+private fun DancingAvatar(playing: Boolean, color: Color, modifier: Modifier) {
+    val beat = rememberInfiniteTransition(label = "dance")
+    val phase by beat.animateFloat(0f, (2 * Math.PI).toFloat(),
+        infiniteRepeatable(tween(1016, easing = LinearEasing)), label = "phase")
+    val slow by beat.animateFloat(0f, (2 * Math.PI).toFloat(),
+        infiniteRepeatable(tween(3200, easing = LinearEasing)), label = "slow")
+    val amp by animateFloatAsState(if (playing) 1f else 0f, tween(500), label = "amp")
+    val skin = Color(0xFFFFE3CC)
+    val dark = Color(0xFF14102B)
+    Canvas(modifier) {
+        val u = kotlin.math.min(size.width, size.height) / 200f   // unidad: el muñeco mide ~200u
+        val sin = kotlin.math.sin(phase)
+        val cos = kotlin.math.cos(phase)
+        val bounce = kotlin.math.abs(sin) * 10f * u * amp + kotlin.math.sin(slow) * 1.5f * u * (1 - amp)
+        val sway = sin * 7f * u * amp
+        val cx = size.width / 2
+        val ground = size.height / 2 + 92f * u
+        val hipY = ground - 50f * u - bounce
+        val shoulderY = hipY - 52f * u
+        val headY = shoulderY - 32f * u
+        val hipX = cx + sway
+        val shX = cx + sway * 0.4f
+        val limb = 11f * u
+
+        // Sombra en el piso
+        drawOval(Color.Black.copy(alpha = 0.25f), topLeft = Offset(cx - 34f * u, ground - 4f * u), size = Size(68f * u, 10f * u))
+
+        // Piernas: pasito de un lado a otro
+        val liftL = kotlin.math.max(0f, sin) * 12f * u * amp
+        val liftR = kotlin.math.max(0f, -sin) * 12f * u * amp
+        drawLine(dark, Offset(hipX - 10f * u, hipY), Offset(cx - 18f * u + sway * 0.5f, ground - liftL), limb, StrokeCap.Round)
+        drawLine(dark, Offset(hipX + 10f * u, hipY), Offset(cx + 18f * u + sway * 0.5f, ground - liftR), limb, StrokeCap.Round)
+        drawLine(Color.White, Offset(cx - 24f * u + sway * 0.5f, ground - liftL), Offset(cx - 12f * u + sway * 0.5f, ground - liftL), 9f * u, StrokeCap.Round)
+        drawLine(Color.White, Offset(cx + 12f * u + sway * 0.5f, ground - liftR), Offset(cx + 24f * u + sway * 0.5f, ground - liftR), 9f * u, StrokeCap.Round)
+
+        // Brazos: uno arriba y otro abajo, se alternan con el ritmo
+        val aL = Math.toRadians((-150 + 55 * sin * amp - 20 * (1 - amp)).toDouble())
+        val aR = Math.toRadians((-30 + 55 * sin * amp + 20 * (1 - amp)).toDouble())
+        val arm = 44f * u
+        fun hand(a: Double, x: Float) = Offset(x + (kotlin.math.cos(a) * arm).toFloat(), shoulderY + 8f * u + (kotlin.math.sin(a) * arm).toFloat())
+        val hl = hand(aL, shX - 22f * u); val hr = hand(aR, shX + 22f * u)
+        drawLine(color, Offset(shX - 22f * u, shoulderY + 8f * u), hl, limb, StrokeCap.Round)
+        drawLine(color, Offset(shX + 22f * u, shoulderY + 8f * u), hr, limb, StrokeCap.Round)
+        drawCircle(skin, 7f * u, hl); drawCircle(skin, 7f * u, hr)
+
+        // Cuerpo (playera del color de la app que suena)
+        drawRoundRect(
+            Brush.verticalGradient(listOf(color, color.copy(alpha = 0.75f)), startY = shoulderY, endY = hipY + 6f * u),
+            topLeft = Offset(shX - 26f * u, shoulderY), size = Size(52f * u + (hipX - shX), hipY - shoulderY + 8f * u),
+            cornerRadius = CornerRadius(18f * u),
+        )
+        drawCircle(Color.White.copy(alpha = 0.85f), 5f * u, Offset(shX, shoulderY + 22f * u)) // notita en la playera
+
+        // Cabeza que se mueve al ritmo
+        rotate(degrees = sin * 12f * amp, pivot = Offset(shX, shoulderY)) {
+            val hc = Offset(shX, headY)
+            drawCircle(skin, 26f * u, hc)
+            // Ojos (parpadean de vez en cuando) y sonrisa
+            val blink = if (kotlin.math.sin(slow * 3) > 0.97f) 0.2f else 1f
+            drawOval(dark, Offset(hc.x - 11f * u, hc.y - 6f * u), Size(6f * u, 9f * u * blink))
+            drawOval(dark, Offset(hc.x + 5f * u, hc.y - 6f * u), Size(6f * u, 9f * u * blink))
+            drawArc(dark, 20f, 140f, false, Offset(hc.x - 10f * u, hc.y), Size(20f * u, 14f * u), style = Stroke(3f * u, cap = StrokeCap.Round))
+            // Audífonos
+            drawArc(dark, 180f, 180f, false, Offset(hc.x - 30f * u, hc.y - 32f * u), Size(60f * u, 56f * u), style = Stroke(6f * u, cap = StrokeCap.Round))
+            drawRoundRect(color, Offset(hc.x - 36f * u, hc.y - 6f * u), Size(13f * u, 22f * u), CornerRadius(6f * u))
+            drawRoundRect(color, Offset(hc.x + 23f * u, hc.y - 6f * u), Size(13f * u, 22f * u), CornerRadius(6f * u))
+        }
+
+        // Notas musicales que suben
+        if (amp > 0.05f) for (k in 0 until 3) {
+            val t = ((phase / (2 * Math.PI).toFloat()) * 0.5f + k / 3f + slow / (2 * Math.PI).toFloat() * 0.5f) % 1f
+            val nx = cx + (if (k % 2 == 0) -1 else 1) * (52f + 10f * k) * u + kotlin.math.sin(t * 6.28f + k) * 6f * u
+            val ny = headY + 10f * u - t * 90f * u
+            val a = (1f - t) * amp
+            drawCircle(Color.White.copy(alpha = a), 5f * u, Offset(nx, ny))
+            drawLine(Color.White.copy(alpha = a), Offset(nx + 4.5f * u, ny), Offset(nx + 4.5f * u, ny - 16f * u), 2.5f * u)
+            drawLine(Color.White.copy(alpha = a), Offset(nx + 4.5f * u, ny - 16f * u), Offset(nx + 11f * u, ny - 12f * u), 2.5f * u, StrokeCap.Round)
         }
     }
 }
@@ -1168,7 +1373,7 @@ private fun AddButton(onClick: () -> Unit) {
 }
 
 @Composable
-private fun PlaylistsScreen(vm: MusicViewModel, onOpen: (String) -> Unit, onOpenRemote: (RemotePlaylist) -> Unit, onSettings: () -> Unit) {
+private fun PlaylistsScreen(vm: MusicViewModel, onOpen: (String) -> Unit, onOpenRemote: (RemotePlaylist) -> Unit, onSettings: () -> Unit, onDownloads: () -> Unit) {
     var creating by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.loadLibrary() }
     val spLikes = vm.remotePlaylists.firstOrNull { it.source == Source.SPOTIFY && it.isLikes }
@@ -1178,14 +1383,31 @@ private fun PlaylistsScreen(vm: MusicViewModel, onOpen: (String) -> Unit, onOpen
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Playlists", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                Text("Tus me gusta, tus playlists y las tuyas mezcladas", color = TextFaint, fontSize = 13.sp)
+                Text("Biblioteca", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                Text("Me gusta, playlists y descargas", color = TextFaint, fontSize = 13.sp)
             }
             if (vm.libraryLoading) CircularProgressIndicator(Modifier.size(22.dp), color = Accent, strokeWidth = 2.dp)
             else IconButton(onClick = { vm.loadLibrary(force = true) }) { Icon(Icons.Rounded.Refresh, "Actualizar", tint = TextDim) }
             GlassIconButton(Icons.Rounded.Add, "Nueva playlist", { creating = true })
         }
         LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // ---- Descargas (sin internet) ----
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(4.dp).glass(RoundedCornerShape(18.dp)).clickable(onClick = onDownloads).padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(Accent.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.DownloadForOffline, null, tint = TextMain)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Descargas", color = TextMain, fontWeight = FontWeight.SemiBold)
+                        Text("${vm.library.items.size} canciones · suenan sin internet", color = TextFaint, fontSize = 12.sp)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, tint = TextDim)
+                }
+            }
             // ---- Me gusta ----
             item {
                 Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

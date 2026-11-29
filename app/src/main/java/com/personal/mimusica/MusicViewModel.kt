@@ -266,9 +266,14 @@ class MusicViewModel(app: Application) : AndroidViewModel(app), SoundCloudPlayer
 
     // ================= Búsqueda =================
 
+    /** Sube cada vez que se busca (la interfaz abre la pestaña Buscar). */
+    var searchTick by mutableIntStateOf(0)
+    fun recentTracks(n: Int): List<Track> = playLog.recent(n)
+
     fun search(q: String = query) {
         val text = q.trim()
         if (text.isEmpty()) return
+        searchTick++
         query = text
         lastSearched = text
         suggestJob?.cancel(); suggestions.clear()
