@@ -131,6 +131,10 @@ class Prefs(context: Context) {
     var youtubeKey: String
         get() = p.getString("yt_key", "")!!
         set(v) = p.edit().putString("yt_key", v.trim()).apply()
+    /** Qué videos con "Me gusta" ya se revisaron si son shorts ("id:1,id:0,..."). */
+    var ytShortsCache: String
+        get() = p.getString("yt_shorts", "")!!
+        set(v) = p.edit().putString("yt_shorts", v).apply()
 
     var soundcloudClientId: String
         get() = p.getString("sc_client", "")!!

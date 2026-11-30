@@ -5,6 +5,7 @@ import okhttp3.Credentials
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
+import kotlinx.coroutines.async
 
 /** Predicciones de lo que vas a escribir (las mismas sugerencias de búsqueda de YouTube, sin clave). */
 object Suggest {
@@ -80,21 +81,83 @@ class YouTubeService(private val prefs: Prefs) {
         var pages = 0
         do {
             pages++
-            val j = authed(base("videos").addQueryParameter("myRating", "like").addQueryParameter("part", "snippet,contentDetails")
+            val j = authed(base("videos").addQueryParameter("myRating", "like").addQueryParameter("part", "snippet,contentDetails,player")
+                .addQueryParameter("maxHeight", "360") // así YouTube dice si el video es vertical
                 .addQueryParameter("maxResults", "50").apply { page?.let { addQueryParameter("pageToken", it) } }.build(), token)
-            out += j.optJSONArray("items")?.mapObjects { v ->
+            val music = j.optJSONArray("items")?.mapObjects { v ->
                 val s = v.optJSONObject("snippet") ?: return@mapObjects null
                 // Categoría 10 = Música (incluye lo de YouTube Music y los canales "- Topic")
-                val music = s.optString("categoryId") == "10" || s.optString("channelTitle").endsWith(" - Topic")
-                if (!music) return@mapObjects null
-                Track(Source.YOUTUBE, v.optString("id"), unescape(s.optString("title")),
+                val isMusic = s.optString("categoryId") == "10" || s.optString("channelTitle").endsWith(" - Topic")
+                if (!isMusic) return@mapObjects null
+                val pl = v.optJSONObject("player")
+                val vertical = pl != null && pl.optInt("embedHeight") > pl.optInt("embedWidth") * 1.1 && pl.optInt("embedWidth") > 0
+                Liked(Track(Source.YOUTUBE, v.optString("id"), unescape(s.optString("title")),
                     unescape(s.optString("channelTitle")).removeSuffix(" - Topic"),
                     s.optJSONObject("thumbnails")?.optJSONObject("medium")?.optString("url"),
-                    isoDuration(v.optJSONObject("contentDetails")?.optString("duration")))
+                    isoDuration(v.optJSONObject("contentDetails")?.optString("duration"))), vertical)
             }.orEmpty()
+            out += withoutShorts(music)
             page = j.optString("nextPageToken").ifBlank { null }
         } while (page != null && out.size < max && pages < 30)
+        saveShortsCache()
         return out.take(max)
+    }
+
+    private class Liked(val track: Track, val vertical: Boolean)
+
+    /**
+     * Muchos shorts vienen marcados como "Música" (por la canción de fondo), así que la categoría no basta.
+     * Los shorts duran 3 min o menos: a esos le preguntamos a YouTube si son short (youtube.com/shorts/ID
+     * responde normal si lo es y te manda a /watch si no). La respuesta se guarda para no preguntar otra vez.
+     */
+    private suspend fun withoutShorts(list: List<Liked>): List<Track> = kotlinx.coroutines.coroutineScope {
+        val checks = list.map { l ->
+            val d = l.track.durationMs
+            if (d > 181_000) null
+            else async { shortsGate.acquire(); try { isShort(l.track.ref) } finally { shortsGate.release() } }
+        }
+        list.mapIndexedNotNull { i, l ->
+            val d = l.track.durationMs
+            val short = if (checks[i] == null) false
+            else checks[i]!!.await() ?: (l.vertical || (d in 1..60_000)) // si no se pudo preguntar: vertical o de 1 min = short
+            if (short) null else l.track
+        }
+    }
+
+    private val shortsGate = kotlinx.coroutines.sync.Semaphore(6)
+    private val noRedirects by lazy { Http.client.newBuilder().followRedirects(false).followSslRedirects(false).build() }
+    private val shortsCache: MutableMap<String, Boolean> by lazy {
+        java.util.concurrent.ConcurrentHashMap<String, Boolean>().apply {
+            prefs.ytShortsCache.split(',').forEach { e ->
+                val k = e.substringBefore(':'); val v = e.substringAfter(':', "")
+                if (k.isNotBlank() && v.isNotBlank()) put(k, v == "1")
+            }
+        }
+    }
+
+    /** true = es short, false = video normal, null = no se pudo saber. */
+    private suspend fun isShort(id: String): Boolean? {
+        shortsCache[id]?.let { return it }
+        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                noRedirects.newCall(Request.Builder().url("https://www.youtube.com/shorts/$id").head()
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                    .build()).execute().use { res ->
+                    val to = res.header("Location").orEmpty()
+                    when {
+                        res.code == 200 -> true
+                        res.code in 300..399 && to.contains("/watch") -> false
+                        else -> null // p. ej. YouTube pidió verificar que no eres robot
+                    }
+                }
+            }.getOrNull()
+        }
+        if (r != null) shortsCache[id] = r
+        return r
+    }
+
+    private fun saveShortsCache() {
+        prefs.ytShortsCache = shortsCache.entries.toList().takeLast(3000).joinToString(",") { "${it.key}:${if (it.value) 1 else 0}" }
     }
 
     suspend fun likesCount(token: String): Int =
