@@ -276,13 +276,13 @@ fun MiMusicaApp(vm: MusicViewModel, scWebView: WebView, spWebView: WebView, init
             AddSheet(vm)
 
             // Menú para elegir el avatar (incluye subir tu propio GIF)
-            val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let { vm.importAvatarGif(it) } }
+            val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.importAvatarGif(it) } }
             if (vm.avatarSheetOpen) AvatarSelectorSheet(
                 choice = vm.avatarChoice, autoResolved = vm.avatarAuto, always = vm.avatarAlways,
                 onPick = { vm.setAvatar(it); vm.avatarSheetOpen = false }, onAlways = vm::setAvatarAlwaysOn,
                 onDismiss = { vm.avatarSheetOpen = false },
                 importing = vm.avatarImport,
-                onPickGif = { gifPicker.launch("image/gif") },
+                onPickGif = { gifPicker.launch(arrayOf("image/gif", "image/webp", "image/png", "video/*")) },
                 onCustomBg = { vm.reprocessAvatar(it) },
             )
         }

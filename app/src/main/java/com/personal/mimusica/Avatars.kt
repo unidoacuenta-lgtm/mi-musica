@@ -285,7 +285,7 @@ fun AvatarSelectorSheet(
             // ---- Tu propio GIF (p. ej. tu avatar de Roblox bailando) ----
             Spacer(Modifier.height(8.dp))
             Text("Tu propio avatar", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Text("Sube un GIF (por ejemplo tu avatar de Roblox bailando) y la app le quita el fondo.", color = Faint, fontSize = 12.sp)
+            Text("Sube un GIF o un video (por ejemplo tu avatar de Roblox bailando) y la app le quita el fondo.", color = Faint, fontSize = 12.sp)
             val custom = CustomAvatar.frames
             if (importing != null) {
                 Spacer(Modifier.height(8.dp))
@@ -294,7 +294,7 @@ fun AvatarSelectorSheet(
                     color = Avatars.CUSTOM.accent, trackColor = Color.White.copy(alpha = 0.08f))
             } else if (custom != null) {
                 AvatarOption(
-                    selected = choice == Avatars.CUSTOM.id, accent = Avatars.CUSTOM.accent, title = "Tu GIF",
+                    selected = choice == Avatars.CUSTOM.id, accent = Avatars.CUSTOM.accent, title = if (CustomAvatar.isVideo) "Tu video" else "Tu GIF",
                     subtitle = when (custom.method) { "liso" -> "Fondo quitado"; "ia" -> "Fondo quitado con IA"; "sin-ia" -> "No se pudo quitar el fondo"; else -> "Con su fondo original" },
                     badge = null, onClick = { onPick(Avatars.CUSTOM.id) },
                 ) {
@@ -302,13 +302,24 @@ fun AvatarSelectorSheet(
                         CustomAvatarPlayer(playing = true, modifier = Modifier.fillMaxSize().padding(3.dp))
                     }
                 }
+                if (custom.method == "liso") {
+                    // Recorte: más = quita también sombras y bordes parecidos al fondo (se aplica al soltar)
+                    val ctx = LocalContext.current
+                    var tol by remember { mutableIntStateOf(CustomAvatar.tolerance(ctx)) }
+                    Text("Recorte: más quita también sombras y bordes parecidos al fondo", color = Faint, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    androidx.compose.material3.Slider(
+                        value = tol.toFloat(), onValueChange = { tol = it.toInt() }, valueRange = 15f..170f,
+                        onValueChangeFinished = { CustomAvatar.setTolerance(ctx, tol); onCustomBg(true) },
+                        colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = Avatars.CUSTOM.accent, activeTrackColor = Avatars.CUSTOM.accent),
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallAction("Cambiar GIF", onPickGif)
+                    SmallAction("Cambiar GIF o video", onPickGif)
                     if (custom.removedBg) SmallAction("Dejar el fondo") { onCustomBg(false) } else SmallAction("Quitar el fondo") { onCustomBg(true) }
                 }
             } else {
                 Spacer(Modifier.height(8.dp))
-                SmallAction("+ Subir un GIF", onPickGif)
+                SmallAction("+ Subir un GIF o video", onPickGif)
             }
 
             Spacer(Modifier.height(12.dp))

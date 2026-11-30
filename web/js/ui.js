@@ -487,15 +487,17 @@ function avatarSheetHtml() {
       <div class="sheet-list">
         ${opt('auto', 'Automático (Según el género)', `Ahora: ${auto.name} · cambia con cada canción`, `<div class="av-prev av-auto" style="color:${auto.accent}">✦</div>`, '<span class="av-badge">Recomendado</span>')}
         ${AV.AVATARS.map((a) => opt(a.id, a.name, 'Ideal para ' + a.style, prev(a.id))).join('')}
-        <div class="av-sec"><b>Tu propio avatar</b><div class="muted" style="font-size:12.5px">Sube un GIF (por ejemplo tu avatar de Roblox bailando) y la app le quita el fondo liso.</div></div>
+        <div class="av-sec"><b>Tu propio avatar</b><div class="muted" style="font-size:12.5px">Sube un GIF o un video (por ejemplo tu avatar de Roblox bailando) y la app le quita el fondo liso. Los videos se ven completos y sin sonido.</div></div>
         ${imp != null ? `<div class="muted" style="padding:6px 4px">Quitando el fondo… ${Math.round(imp * 100)}%</div><div class="track" style="height:5px"><div class="fill" style="width:${imp * 100}%"></div></div>`
-          : cu ? opt('custom', 'Tu GIF', cu.method === 'liso' ? 'Fondo quitado' : cu.method === 'complicado' ? 'Con su fondo (era complicado)' : 'Con su fondo original', prev('custom'))
-            + `<div class="row-h" style="gap:8px;margin:6px 0"><button class="btn" data-act="avatar-gif">Cambiar GIF</button>${cu.method === 'liso' ? '<button class="btn" data-act="avatar-bg" data-v="0">Dejar el fondo</button>' : '<button class="btn" data-act="avatar-bg" data-v="1">Quitar el fondo</button>'}</div>`
-            : '<button class="btn" style="margin:6px 0" data-act="avatar-gif">＋ Subir un GIF</button>'}
+          : cu ? opt('custom', cu.kind === 'video' ? 'Tu video' : 'Tu GIF', cu.method === 'liso' ? 'Fondo quitado' : cu.method === 'complicado' ? 'Con su fondo (era complicado)' : 'Con su fondo original', prev('custom'))
+            + `<div class="row-h" style="gap:8px;margin:6px 0"><button class="btn" data-act="avatar-gif">Cambiar GIF o video</button>${cu.method === 'liso' ? '<button class="btn" data-act="avatar-bg" data-v="0">Dejar el fondo</button>' : '<button class="btn" data-act="avatar-bg" data-v="1">Quitar el fondo</button>'}</div>`
+            + (cu.method === 'liso' ? `<div class="trow" style="margin:4px 4px 8px"><div>Recorte<div class="muted" style="font-size:12px">Más = quita también sombras y bordes parecidos al fondo</div></div>
+                <input type="range" min="15" max="170" step="1" value="${AV.cutTol.value}" id="avatar-tol" style="width:180px"></div>` : '')
+            : '<button class="btn" style="margin:6px 0" data-act="avatar-gif">＋ Subir un GIF o video</button>'}
         <div class="trow glass" style="padding:12px 14px;border-radius:14px;margin-top:10px"><div>Mostrar el avatar aunque haya letra<div class="muted" style="font-size:12.5px">Modo avatar: en la tarjeta de la letra siempre baila el avatar</div></div>
           <button class="toggle ${AV.avatarPrefs.always ? 'on' : ''}" data-act="avatar-always"></button></div>
       </div>
-      <input type="file" id="avatar-gif-file" accept="image/gif,image/png,image/webp" hidden>
+      <input type="file" id="avatar-gif-file" accept="image/gif,image/png,image/webp,video/*" hidden>
     </div>`;
 }
 
@@ -608,7 +610,7 @@ const actions = {
   'avatar-pick': (el) => { AV.avatarPrefs.choice = el.dataset.id; actions['avatar-close'](); renderAll(true); },
   'avatar-always': (el) => { AV.avatarPrefs.always = !AV.avatarPrefs.always; el.classList.toggle('on', AV.avatarPrefs.always); renderAll(true); },
   'avatar-gif': () => $('#avatar-gif-file')?.click(),
-  'avatar-bg': async (el) => { try { await AV.importGif(null, el.dataset.v === '1'); } catch (e) { toast(e.message); } },
+  'avatar-bg': async (el) => { try { const on = el.dataset.v === '1'; if (AV.customAvatar()?.kind === 'video') await AV.importVideo(null, on); else await AV.importGif(null, on); } catch (e) { toast(e.message); } },
   'avatar-listen': async () => { if (AV.listen.active) { AV.stopListening(); prefs.set('avatarListen', false); } else await AV.startListening(true); settingsVersion++; renderAll(true); },
   'show-plain': () => { plainFor = current()?.ref || null; renderAll(true); },
   'row-play-now': (el) => P.playNow(getReg(el.dataset.t)),
@@ -730,6 +732,7 @@ export function initUI() {
   document.addEventListener('input', (e) => {
     const el = e.target;
     if (el.id === 'vol') { P.setVolume(+el.value); return; }
+    if (el.id === 'avatar-tol') { AV.cutTol.value = +el.value; return; }
     if (el.dataset.pref) {
       if (el.dataset.pref === 'spClient') spotify.clientId = el.value; else if (el.dataset.pref === 'ytKey') youtube.key = el.value;
       else if (el.dataset.pref === 'discordId') { D.setDiscordId(el.value); }
@@ -747,7 +750,12 @@ export function initUI() {
   });
   document.addEventListener('change', async (e) => {
     if (e.target.id === 'photo-file' && e.target.files?.[0]) { await setPhotoFile(e.target.files[0]); toast('Fondo actualizado ✔'); rerenderView(); }
-    if (e.target.id === 'avatar-gif-file' && e.target.files?.[0]) { try { await AV.importGif(e.target.files[0], true); } catch (err) { toast(err.message || 'No pude usar ese GIF'); } }
+    if (e.target.id === 'avatar-gif-file' && e.target.files?.[0]) {
+      const f = e.target.files[0];
+      try { if (f.type.startsWith('video/')) await AV.importVideo(f, true); else await AV.importGif(f, true); } catch (err) { toast(err.message || 'No pude usar ese archivo'); }
+    }
+    // Recorte: en video se nota al instante; en GIF se vuelve a recortar al soltar
+    if (e.target.id === 'avatar-tol' && AV.customAvatar()?.kind === 'gif') { try { await AV.importGif(null, true); } catch {} }
   });
 
   // ---- barra de progreso: clic y arrastre ----

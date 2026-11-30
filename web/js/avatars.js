@@ -122,9 +122,11 @@ function analyse(dt) {
   listen.kick = Math.max(kickT, listen.kick * Math.exp(-dt * 6)); kickT *= Math.exp(-dt * 10);
 }
 
-// ======================= Tu propio GIF (fondo quitado) =======================
+// ======================= Tu propio GIF o video (fondo quitado) =======================
 
-let custom = null; // { frames: ImageBitmap[], delays: number[], method }
+let custom = null; // GIF: { kind:'gif', frames: ImageBitmap[], delays, method } · video: { kind:'video', video, bg, method, removeBg }
+/** Cuánto fondo quitar (más alto = quita también sombras y bordes parecidos al fondo). */
+export const cutTol = { get value() { return prefs.get('avatarTol', 46); }, set value(v) { prefs.set('avatarTol', v); } };
 export const customAvatar = () => custom;
 const DB = 'mm-avatar';
 const idb = () => new Promise((res, rej) => { const r = indexedDB.open(DB, 1); r.onupgradeneeded = () => r.result.createObjectStore('gif'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
@@ -133,10 +135,50 @@ async function idbGet(k) { const db = await idb(); return new Promise((res, rej)
 
 export async function loadCustom() {
   try {
+    const vm = await idbGet('videoMeta');
+    if (vm?.active) { const blob = await idbGet('video'); if (blob) { custom = await setupVideo(blob, vm.removeBg); set({ avatarTick: (state.avatarTick || 0) + 1 }); return; } }
     const m = await idbGet('frames'); if (!m?.blobs?.length) return;
-    custom = { frames: await Promise.all(m.blobs.map((b) => createImageBitmap(b))), delays: m.delays, method: m.method };
+    custom = { kind: 'gif', frames: await Promise.all(m.blobs.map((b) => createImageBitmap(b))), delays: m.delays, method: m.method };
     set({ avatarTick: (state.avatarTick || 0) + 1 });
   } catch (e) { console.warn(e); }
+}
+
+// ---- Video: se reproduce completo (sin sonido) y se le quita el fondo en vivo, cuadro por cuadro ----
+async function setupVideo(blob, removeBg) {
+  const video = document.createElement('video');
+  video.muted = true; video.loop = true; video.playsInline = true; video.preload = 'auto';
+  video.src = URL.createObjectURL(blob);
+  await new Promise((res, rej) => { video.onloadeddata = res; video.onerror = () => rej(new Error('No pude abrir ese video')); });
+  // Color del fondo: del primer cuadro
+  const snap = document.createElement('canvas'); const s = Math.min(1, 320 / Math.max(video.videoWidth, video.videoHeight));
+  snap.width = Math.max(1, Math.round(video.videoWidth * s)); snap.height = Math.max(1, Math.round(video.videoHeight * s));
+  snap.getContext('2d').drawImage(video, 0, 0, snap.width, snap.height);
+  const bg = removeBg ? flatBackground(snap) : null;
+  return { kind: 'video', video, bg, removeBg, method: !removeBg ? 'original' : bg ? 'liso' : 'complicado', work: snap, out: null, at: -1 };
+}
+
+/** Elegir un video como avatar. */
+export async function importVideo(file, removeBg = true) {
+  if (file) await idbPut('video', file);
+  const blob = file || await idbGet('video');
+  if (!blob) throw new Error('Primero elige un video');
+  if (custom?.kind === 'video') { custom.video.pause(); URL.revokeObjectURL(custom.video.src); }
+  custom = await setupVideo(blob, removeBg);
+  await idbPut('videoMeta', { active: true, removeBg });
+  avatarPrefs.choice = 'custom';
+  toast(custom.method === 'liso' ? 'Listo: le quito el fondo a tu video ✔' : custom.method === 'complicado'
+    ? 'Ese fondo es complicado: en la PC solo se quita el fondo liso. Se usa con su fondo' : 'Listo: tu video con su fondo original');
+}
+
+/** Cuadro actual del video, ya sin fondo (se calcula una vez por cuadro de pantalla). */
+function videoFrame(now) {
+  const c = custom; const v = c.video;
+  if (c.at === now && c.out) return c.out;
+  c.at = now;
+  const w = c.work.width, h = c.work.height; const ctx = c.work.getContext('2d', { willReadFrequently: true });
+  ctx.clearRect(0, 0, w, h); ctx.drawImage(v, 0, 0, w, h);
+  if (c.removeBg && c.bg) removeFlat(c.work, cutTol.value, c.bg, true);
+  c.out = c.work; return c.out;
 }
 
 /** Lee el GIF, le quita el fondo liso cuadro por cuadro y lo guarda. */
@@ -154,12 +196,14 @@ export async function importGif(file, removeBg = true) {
       if (flatBackground(frames[0])) {
         method = 'liso';
         out = [];
-        for (let i = 0; i < frames.length; i++) { out.push(removeFlat(frames[i]) || frames[i]); set({ avatarImport: (i + 1) / frames.length }); if (i % 6 === 5) await new Promise((r) => setTimeout(r)); }
+        for (let i = 0; i < frames.length; i++) { out.push(removeFlat(frames[i], cutTol.value) || frames[i]); set({ avatarImport: (i + 1) / frames.length }); if (i % 6 === 5) await new Promise((r) => setTimeout(r)); }
       } else method = 'complicado';
     }
     const blobs = await Promise.all(out.map((c) => new Promise((r) => c.toBlob(r, 'image/png'))));
     await idbPut('frames', { blobs, delays, method });
-    custom = { frames: await Promise.all(blobs.map((b) => createImageBitmap(b))), delays, method };
+    await idbPut('videoMeta', { active: false });
+    if (custom?.kind === 'video') { custom.video.pause(); URL.revokeObjectURL(custom.video.src); }
+    custom = { kind: 'gif', frames: await Promise.all(blobs.map((b) => createImageBitmap(b))), delays, method };
     avatarPrefs.choice = 'custom';
     toast(method === 'liso' ? 'Listo: le quité el fondo a tu GIF ✔' : method === 'complicado'
       ? 'Ese fondo es complicado: en la PC solo se quita el fondo liso. Se usa con su fondo' : 'Listo: tu GIF con su fondo original');
@@ -203,9 +247,9 @@ function flatBackground(c) {
   for (let y = 0; y < h; y++) { acc(y * w * 4); acc((y * w + w - 1) * 4); }
   return n ? [r / n, g / n, b / n] : null;
 }
-function removeFlat(c, tol = 46) {
-  const bg = flatBackground(c); if (!bg) return null;
-  const w = c.width, h = c.height; const ctx = c.getContext('2d'); const img = ctx.getImageData(0, 0, w, h); const px = img.data;
+function removeFlat(c, tol = 46, bgGiven = null, inPlace = false) {
+  const bg = bgGiven || flatBackground(c); if (!bg) return null;
+  const w = c.width, h = c.height; const ctx = c.getContext('2d', { willReadFrequently: true }); const img = ctx.getImageData(0, 0, w, h); const px = img.data;
   const near = (i) => { if (px[i * 4 + 3] < 40) return true; const dr = px[i * 4] - bg[0], dg = px[i * 4 + 1] - bg[1], db = px[i * 4 + 2] - bg[2]; return dr * dr + dg * dg + db * db < tol * tol; };
   const removed = new Uint8Array(w * h); const q = new Int32Array(w * h); let head = 0, tail = 0;
   const seed = (i) => { if (!removed[i] && near(i)) { removed[i] = 1; q[tail++] = i; } };
@@ -218,6 +262,7 @@ function removeFlat(c, tol = 46) {
     const edge = (x > 0 && removed[i - 1]) || (x < w - 1 && removed[i + 1]) || (y > 0 && removed[i - w]) || (y < h - 1 && removed[i + w]);
     if (edge && near(i)) px[i * 4 + 3] = 110; // borde suave
   }
+  if (inPlace) { ctx.putImageData(img, 0, 0); return c; }
   const out = document.createElement('canvas'); out.width = w; out.height = h; out.getContext('2d').putImageData(img, 0, 0);
   return out;
 }
@@ -233,7 +278,11 @@ function loop(now) {
   if (listen.active) analyse(dt);
   const canvases = document.querySelectorAll('canvas[data-avatar]');
   if (canvases.length) {
-    if (custom && custom.frames.length > 1 && state.playing) {
+    if (custom?.kind === 'video') {
+      const v = custom.video;
+      if (state.playing && v.paused) v.play().catch(() => {}); else if (!state.playing && !v.paused) v.pause();
+      v.playbackRate = listen.active ? Math.max(0.5, Math.min(2, 0.7 + listen.level * 0.8)) : 1;
+    } else if (custom && custom.frames.length > 1 && state.playing) {
       const speed = listen.active ? 0.7 + listen.level * 0.8 : 1;
       if (now - frameAt > custom.delays[frameIdx % custom.delays.length] / speed) { frameIdx = (frameIdx + 1) % custom.frames.length; frameAt = now; }
     }
@@ -255,6 +304,12 @@ function drawCanvas(c, now) {
   if (c.dataset.kind === 'viz') return drawViz(ctx, w, h, d, av.accent);
   if (av.id === 'custom') {
     if (!custom) return;
+    if (custom.kind === 'video') {
+      if (custom.video.readyState < 2) return;
+      const f = videoFrame(now);
+      const s = Math.min(w / f.width, h / f.height); ctx.drawImage(f, (w - f.width * s) / 2, (h - f.height * s) / 2, f.width * s, f.height * s);
+      return;
+    }
     const f = custom.frames[(preview ? Math.floor(now / 80) : frameIdx) % custom.frames.length];
     const s = Math.min(w / f.width, h / f.height); ctx.drawImage(f, (w - f.width * s) / 2, (h - f.height * s) / 2, f.width * s, f.height * s);
     return;

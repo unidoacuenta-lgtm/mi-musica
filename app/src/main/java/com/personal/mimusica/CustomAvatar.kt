@@ -36,12 +36,20 @@ object CustomAvatar {
     /** Cuadros listos para mostrar (null si no hay GIF propio). */
     var frames by mutableStateOf<Frames?>(null)
         private set
+    /** true si tu avatar viene de un video. */
+    var isVideo by mutableStateOf(false)
+        private set
 
     private const val MAX_FRAMES = 90
     private const val MAX_SIDE = 360
 
     private fun dir(ctx: Context) = File(ctx.filesDir, "avatar_gif").apply { mkdirs() }
     private fun original(ctx: Context) = File(dir(ctx), "original.gif")
+    private fun isVideoFile(ctx: Context) = File(dir(ctx), "is_video").exists()
+
+    /** Cuánto fondo quitar (más alto = quita también sombras y bordes parecidos al fondo). */
+    fun tolerance(ctx: Context) = ctx.getSharedPreferences("mimusica", Context.MODE_PRIVATE).getInt("avatar_tol", 46)
+    fun setTolerance(ctx: Context, v: Int) = ctx.getSharedPreferences("mimusica", Context.MODE_PRIVATE).edit().putInt("avatar_tol", v).apply()
     private fun meta(ctx: Context) = File(dir(ctx), "meta.json")
 
     fun exists(ctx: Context) = meta(ctx).exists()
@@ -50,13 +58,16 @@ object CustomAvatar {
     suspend fun import(ctx: Context, uri: Uri, removeBg: Boolean, onProgress: (Float) -> Unit): String = withContext(Dispatchers.IO) {
         val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("No pude abrir ese archivo")
         original(ctx).writeBytes(bytes)
+        // ¿Es video? (MP4, WebM…): se guardan unos cuadros y se procesan igual que un GIF
+        val video = ctx.contentResolver.getType(uri)?.startsWith("video") == true
+        File(dir(ctx), "is_video").let { if (video) it.writeText("1") else it.delete() }
         process(ctx, removeBg, onProgress)
     }
 
     /** Vuelve a procesar el GIF guardado (por ejemplo para quitar o dejar el fondo). */
     suspend fun process(ctx: Context, removeBg: Boolean, onProgress: (Float) -> Unit): String = withContext(Dispatchers.Default) {
-        val bytes = original(ctx).takeIf { it.exists() }?.readBytes() ?: error("Primero elige un GIF")
-        val (raw, delays) = decode(bytes)
+        val file = original(ctx).takeIf { it.exists() } ?: error("Primero elige un GIF o video")
+        val (raw, delays) = if (isVideoFile(ctx)) decodeVideo(file) else decode(file.readBytes())
         if (raw.isEmpty()) error("No pude leer ese GIF")
         var method = "original"
         val out: List<Bitmap> = if (!removeBg) raw else {
@@ -64,7 +75,8 @@ object CustomAvatar {
             val flat = flatBackground(raw.first()) != null
             if (flat) {
                 method = "liso"
-                raw.mapIndexed { i, b -> onProgress((i + 1f) / raw.size); removeFlat(b) ?: b }
+                val tol = tolerance(ctx)
+                raw.mapIndexed { i, b -> onProgress((i + 1f) / raw.size); removeFlat(b, tol) ?: b }
             } else {
                 method = "ia"
                 val seg = runCatching {
@@ -90,6 +102,7 @@ object CustomAvatar {
     /** Carga los cuadros guardados. */
     suspend fun load(ctx: Context) = withContext(Dispatchers.IO) {
         val m = runCatching { JSONObject(meta(ctx).readText()) }.getOrNull() ?: run { frames = null; return@withContext }
+        isVideo = isVideoFile(ctx)
         val n = m.optInt("n")
         val list = (0 until n).mapNotNull { i -> BitmapFactory.decodeFile(File(dir(ctx), "f_%03d.png".format(i)).path)?.asImageBitmap() }
         val d = m.optJSONArray("delays")
@@ -98,6 +111,25 @@ object CustomAvatar {
     }
 
     fun clear(ctx: Context) { dir(ctx).deleteRecursively(); frames = null }
+
+    // ---------- Leer los cuadros de un video (hasta ~90, unos 12 por segundo) ----------
+    private fun decodeVideo(f: File): Pair<List<Bitmap>, IntArray> {
+        val mmr = android.media.MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(f.path)
+            val dur = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (dur <= 0) return emptyList<Bitmap>() to IntArray(0)
+            val step = max(80L, dur / MAX_FRAMES)
+            val list = ArrayList<Bitmap>()
+            var t = 0L
+            while (t < dur && list.size < MAX_FRAMES) {
+                val b = runCatching { mmr.getFrameAtTime(t * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST) }.getOrNull()
+                if (b != null) list += scale(b)
+                t += step
+            }
+            return list to IntArray(list.size) { step.toInt() }
+        } finally { runCatching { mmr.release() } }
+    }
 
     // ---------- Leer los cuadros del GIF ----------
 
