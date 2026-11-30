@@ -1,8 +1,9 @@
 // Interfaz de la app de PC: pantallas, barra del reproductor, "Reproduciendo" con letra, menús y diálogos
-import { state, set, subscribe, current, prefs, esc, fmt, toast, SOURCES, SOURCE_ORDER, interleave, myPlaylists, LIKES } from './store.js';
+import { state, set, subscribe, current, prefs, esc, fmt, toast, SOURCES, SOURCE_ORDER, interleave, myPlaylists, LIKES, playLog } from './store.js';
 import { spotify, youtube, soundcloud } from './services.js';
 import * as P from './player.js';
 import * as D from './discord.js';
+import * as AV from './avatars.js';
 import * as C from './controller.js';
 import { look, saveLook, resetLook, applyLook, GRADIENTS, SWATCHES, EFFECTS, setPhotoFile, setPhotoUrl, hsvToHex, hexA } from './look.js';
 
@@ -94,8 +95,8 @@ export function rerenderView() { const r = regions.find((x) => x.el.id === 'view
 
 // ---------- barra lateral ----------
 function renderNav(el) {
-  const items = [['home', '⌂', 'Inicio'], ['playlists', '♫', 'Playlists'], ['queue', '☰', 'Cola', state.queue.length], ['settings', '⚙', 'Ajustes'], ['look', '🎨', 'Personalizar']];
-  const v = state.view === 'search' ? 'home' : ['playlist', 'remote'].includes(state.view) ? 'playlists' : state.view;
+  const items = [['home', '⌂', 'Inicio'], ['search', '⌕', 'Buscar'], ['playlists', '♫', 'Biblioteca'], ['queue', '☰', 'Cola', state.queue.length], ['settings', '⚙', 'Ajustes'], ['look', '🎨', 'Personalizar']];
+  const v = ['playlist', 'remote'].includes(state.view) ? 'playlists' : state.view === 'artist' ? '' : state.view;
   el.innerHTML = items.map(([k, ic, lbl, badgeN]) => `<button class="nav-item ${v === k ? 'on' : ''}" data-act="go" data-v="${k}"><span class="ni">${ic}</span><span class="lbl">${lbl}</span>${badgeN ? `<span class="badge">${badgeN}</span>` : ''}</button>`).join('');
   const lists = $('#side-lists');
   lists.innerHTML = `<div class="side-h"><span>Mis playlists</span><button class="icon-btn" style="width:26px;height:26px" data-act="new-pl" title="Nueva playlist">+</button></div>` +
@@ -136,43 +137,56 @@ function renderView(el) {
   REG.v.clear();
   const v = state.view;
   el.innerHTML = v === 'home' ? viewHome() : v === 'search' ? viewSearch() : v === 'queue' ? viewQueue() : v === 'playlists' ? viewPlaylists()
-    : v === 'playlist' ? viewPlaylist() : v === 'remote' ? viewRemote() : v === 'settings' ? viewSettings() : v === 'look' ? viewLook() : '';
+    : v === 'playlist' ? viewPlaylist() : v === 'remote' ? viewRemote() : v === 'settings' ? viewSettings() : v === 'look' ? viewLook()
+    : v === 'artist' ? viewArtist() : '';
   el.scrollTop = keep;
   if (v === 'playlists') C.loadLibrary();
 }
 function viewDeps() {
   const v = state.view; const cur = current()?.ref; const p = state.playing;
   switch (v) {
-    case 'home': return [v, state.recs, state.recsLoading, state.history, state.spotifyNeedsRelogin, cur];
-    case 'search': return [v, state.results, state.errors, state.searching, state.filter, cur, p];
+    case 'home': return [v, state.recs, state.recsLoading, state.spotifyNeedsRelogin, cur, state.homeFilter];
+    case 'search': return [v, state.results, state.errors, state.searching, state.filter, cur, p, state.lastSearched, state.history, state.correctedQuery];
+    case 'artist': return [v, state.artistPage, cur, p];
     case 'queue': return [v, state.queue, state.index, state.autoplay, p];
     case 'playlists': return [v, state.playlists, state.remotePlaylists, state.libraryLoading, state.libraryNeedsRelogin];
     case 'playlist': return [v, state.viewArg, state.playlists, cur, p];
     case 'remote': return [v, state.openRemote, state.remoteTracks, state.remoteLoading, cur, p];
-    case 'settings': return [v, settingsVersion, state.spotifySdk, state.spotifySdkError];
+    case 'settings': return [v, settingsVersion, state.spotifySdk, state.spotifySdkError, state.avatarTick];
     default: return [v];
   }
 }
 let settingsVersion = 0;
 
 function viewHome() {
-  const recs = state.recs.map((sec) => {
-    const list = REG.v.add(sec.tracks);
-    return `<div class="rec"><h3>${esc(sec.title)}</h3><div class="rsub">${esc(sec.subtitle || '')}</div><div class="carousel">${sec.tracks.map((t, i) => {
-      const id = REG.v.add(t);
-      return `<div class="rcard" data-act="list-play" data-list="${list}" data-i="${i}" data-t="${id}">${cover(t)}<span class="src-pip">${dot(t.source)}</span>
-        <button class="addov" data-act="add" data-t="${id}" title="Añadir a playlist">${ico('add')}</button><div class="playov">▶</div>
-        <div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.artist)}</div></div>`;
-    }).join('')}</div></div>`;
-  }).join('');
+  const f = state.homeFilter || null;
+  const ok = (t) => !f || t.source === f;
+  const recent = playLog.recent(12).filter(ok).slice(0, 6);
+  const sections = state.recs.filter((x) => x.id !== 'recent').map((x) => (f ? { ...x, tracks: x.tracks.filter(ok) } : x)).filter((x) => x.tracks.length >= 3);
+  const recentList = REG.v.add(recent);
+  const recs = sections.map((sec) => `<div class="rec"><h3>${esc(sec.title)}</h3><div class="rsub">${esc(sec.subtitle || '')}</div><div class="carousel">${sec.tracks.map((t) => {
+    const id = REG.v.add(t);
+    return `<div class="rcard" data-act="vibe" data-t="${id}" title="Suena esta y después música con la misma vibra">${cover(t)}<span class="src-pip">${dot(t.source)}</span>
+      <button class="addov" data-act="add" data-t="${id}" title="Añadir a playlist">${ico('add')}</button><div class="playov">▶</div>
+      <div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.artist)}</div></div>`;
+  }).join('')}</div></div>`).join('');
   const sp = spotify.isConfigured && spotify.isLoggedIn;
-  return `<div class="row-h"><h1 class="page">Para ti</h1><span class="spacer"></span>${state.recsLoading ? '<span class="loader"></span>' : `<button class="btn" data-act="recs-reload">↻ Actualizar</button>`}</div>
-    <div class="page-sub">Recomendaciones con lo que escuchas en Spotify, YouTube y aquí</div>
-    ${state.spotifyNeedsRelogin ? `<div class="glass card row-h" style="margin-bottom:12px">${dot('SPOTIFY')}<div class="spacer dimt">Vuelve a iniciar sesión en Spotify para recomendaciones con tu historial</div><button class="btn green" data-act="sp-login">Iniciar sesión</button></div>` : ''}
-    ${recs || (state.recsLoading ? '<div class="empty">Buscando recomendaciones…</div>' : `<div class="empty">Escucha algunas canciones y aquí aparecerán recomendaciones para ti.${youtube.isConfigured ? '' : ' Con la clave de YouTube también verás las tendencias de tu país.'}</div>`)}
-    ${state.history.length ? `<h2 class="sec">Búsquedas recientes <span class="spacer"></span><button class="btn" style="padding:6px 12px;font-size:12.5px" data-act="clear-history">Borrar</button></h2>
-      <div style="display:flex;flex-wrap:wrap;gap:8px">${state.history.map((h) => `<button class="chip" data-act="search" data-q="${esc(h)}">${esc(h)}</button>`).join('')}</div>` : ''}
-    <h2 class="sec">Tus servicios</h2>
+  const chip = (lbl, src) => `<button class="chip ${(f || null) === src ? 'on' : ''}" data-act="home-filter" data-s="${src || ''}">${src ? dot(src) + ' ' : ''}${lbl}</button>`;
+  return `<div class="row-h"><h1 class="page">${esc(look.title || 'Mi Música')}</h1></div>
+    <div class="home-chips">${chip('Todo', null)}${chip('Spotify', 'SPOTIFY')}${chip('SoundCloud', 'SOUNDCLOUD')}${chip('YouTube', 'YOUTUBE')}</div>
+    ${recent.length ? `<h2 class="sec">Escuchado recientemente</h2><div class="recent-grid">${recent.map((t, i) => {
+      const id = REG.v.add(t); const now = current()?.ref === t.ref;
+      return `<div class="rtile glass ${now ? 'now' : ''}" data-act="list-play" data-list="${recentList}" data-i="${i}" data-t="${id}">${cover(t)}<div class="tt"><div class="t1">${esc(t.title)}</div><div class="t2">${dot(t.source)} ${esc(t.artist)}</div></div><div class="playov">▶</div></div>`;
+    }).join('')}</div>` : ''}
+    <div class="row-h" style="margin-top:8px"><h2 class="sec" style="margin:14px 0 0">Para ti</h2><span class="spacer"></span>${state.recsLoading ? '<span class="loader"></span>' : `<button class="btn" data-act="recs-reload">↻ Actualizar</button>`}</div>
+    ${state.spotifyNeedsRelogin ? `<div class="glass card row-h" style="margin:12px 0">${dot('SPOTIFY')}<div class="spacer dimt">Vuelve a iniciar sesión en Spotify para recomendaciones con tu historial</div><button class="btn green" data-act="sp-login">Iniciar sesión</button></div>` : ''}
+    ${recs || (state.recsLoading ? '<div class="empty">Buscando recomendaciones…</div>' : `<div class="empty">${f && state.recs.length ? `Todavía no hay recomendaciones de ${SOURCES[f].label}. Escucha algo de ahí y aparecerán.` : 'Escucha algunas canciones y aquí aparecerán recomendaciones para ti.' + (youtube.isConfigured ? '' : ' Con la clave de YouTube también verás las tendencias de tu país.')}</div>`)}
+    ${!sp || !youtube.isConfigured ? servicesCard() : ''}`;
+}
+
+function servicesCard() {
+  const sp = spotify.isConfigured && spotify.isLoggedIn;
+  return `<h2 class="sec">Tus servicios</h2>
     <div class="glass card" style="max-width:640px">
       ${[['SPOTIFY', sp, sp ? 'Conectado' : 'Falta iniciar sesión'], ['YOUTUBE', youtube.isConfigured, youtube.isConfigured ? 'Búsqueda activa' : 'Falta la clave'], ['SOUNDCLOUD', true, 'Sin claves · busca dentro de SoundCloud']]
         .map(([s, ok, txt]) => `<div class="row-h" style="padding:6px 0">${dot(s)}<span style="flex:1">${SOURCES[s].label}</span><span class="${ok ? 'ok' : 'muted'}">${txt}</span></div>`).join('')}
@@ -180,7 +194,39 @@ function viewHome() {
     </div>`;
 }
 
+/** Buscar sin nada escrito: búsquedas recientes, servicios y consejos. */
+function viewSearchIdle() {
+  return `<h1 class="page">Buscar</h1><div class="page-sub">En Spotify, SoundCloud y YouTube a la vez · escribe arriba (Ctrl+K)</div>
+    ${state.history.length ? `<h2 class="sec">Búsquedas recientes <span class="spacer"></span><button class="btn" style="padding:6px 12px;font-size:12.5px" data-act="clear-history">Borrar</button></h2>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">${state.history.map((h) => `<button class="chip" data-act="search" data-q="${esc(h)}">${esc(h)}</button>`).join('')}</div>` : ''}
+    ${servicesCard()}
+    <p class="muted" style="max-width:640px;margin-top:16px">Un solo buscador para las 3 apps: si una canción no está en una, aparece desde las otras. Aunque escribas con faltas, también busca lo corregido. También puedes pegar un enlace de Spotify, SoundCloud o YouTube.</p>`;
+}
+
+/** Perfil del artista: foto, seguidores, géneros, sus populares y videos de YouTube. */
+function viewArtist() {
+  const pg = state.artistPage; if (!pg) return '';
+  const info = pg.info; const name = info?.name || pg.name;
+  const all = [...pg.top, ...pg.youtube]; const list = REG.v.add(all);
+  const fmtN = (n) => n >= 1e6 ? (n / 1e6).toFixed(1).replace('.0', '') + ' M' : n >= 1e3 ? (n / 1e3).toFixed(1).replace('.0', '') + ' K' : String(n);
+  const rows = (arr, off) => arr.map((t, i) => trackRow(REG.v, t, off + i, { list, act: 'row-play-now' })).join('');
+  return `<div class="artist-head">
+      <div class="artist-pic">${info?.image ? `<img src="${esc(info.image)}">` : `<span>${esc(name.slice(0, 1).toUpperCase())}</span>`}</div>
+      <div><div class="muted" style="font-size:12px;letter-spacing:1.5px">ARTISTA</div><h1 class="page" style="font-size:44px">${esc(name)}</h1>
+        ${info?.followers ? `<div class="dimt">${fmtN(info.followers)} seguidores en Spotify</div>` : ''}
+        ${info?.genres?.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${info.genres.slice(0, 4).map((g) => `<span class="chip" style="padding:4px 10px;font-size:12px">${esc(g)}</span>`).join('')}</div>` : ''}
+        <div class="row-h" style="margin-top:14px;gap:10px">
+          <button class="btn primary" data-act="pl-play" data-list="${list}" ${all.length ? '' : 'disabled'}>▶ Reproducir</button>
+          <button class="btn" data-act="pl-shuffle" data-list="${list}" ${all.length ? '' : 'disabled'}>🔀 Aleatorio</button>
+          <button class="btn" data-act="sc-open" data-q="${esc(pg.name)}">${dot('SOUNDCLOUD')} Buscar en SoundCloud</button></div></div></div>
+    ${pg.loading ? '<div class="empty"><span class="loader"></span></div>' : ''}
+    ${pg.top.length ? `<h2 class="sec">Populares</h2><div class="tracks">${tracksHead()}${rows(pg.top.slice(0, 15), 0)}</div>` : ''}
+    ${pg.youtube.length ? `<h2 class="sec">En YouTube</h2><div class="tracks">${tracksHead()}${rows(pg.youtube, pg.top.length)}</div>` : ''}
+    ${!pg.loading && !all.length ? `<div class="empty">No encontré canciones de ${esc(pg.name)}. Conecta Spotify o YouTube en Ajustes, o búscalo en SoundCloud.</div>` : ''}`;
+}
+
 function viewSearch() {
+  if (!state.lastSearched) return viewSearchIdle();
   const f = state.filter;
   const groups = f ? (state.results[f] || []).map((t) => ({ key: t.ref, versions: [t], main: t })) : interleave(state.results);
   const errs = groups.length || state.searching ? [] : Object.entries(state.errors).filter(([s]) => !f || s === f);
@@ -291,6 +337,11 @@ function viewSettings() {
       <p>${!prefs.get('discordOn', false) ? 'Apagado' : !prefs.get('discordId', '') ? 'Pega el Application ID' : D.discordStatus === 'ok' ? '<span class="ok">✔ Conectado con Discord</span>'
         : D.discordStatus.startsWith('error') ? '⚠ ' + esc(D.discordStatus.slice(7) || 'Discord rechazó la conexión') : 'Buscando la app de Discord… (ábrela en esta PC)'}</p>
     </div>` : ''}
+    <div class="glass card sc"><h3>☺ Avatar sin letra</h3><p>Cuando una canción no tiene letra, baila un avatar en su lugar. Ahora: <b>${esc(AV.avatarPrefs.choice === 'auto' ? 'Automático (según el género)' : AV.activeAvatar().name)}</b></p>
+      <button class="btn accent" data-act="avatar-sheet">Elegir avatar</button>
+      <div class="trow"><div>Que se mueva con la música<div class="muted">Lee el sonido que sale de la PC (no el micrófono)</div></div>
+        <button class="toggle ${AV.listen.active ? 'on' : ''}" data-act="avatar-listen"></button></div>
+    </div>
     <div class="glass card sc"><h3>${dot('YOUTUBE')} YouTube</h3><p>Pega la misma clave de API que usas en el teléfono (Google Cloud).</p>
       ${link('Abrir credenciales de Google Cloud', 'https://console.cloud.google.com/apis/credentials', '#FF0033')}
       <div class="field"><input type="password" data-pref="ytKey" value="${esc(youtube.key)}" placeholder="Clave de API"><button class="btn" data-act="paste" data-target="ytKey">Pegar</button></div>
@@ -359,6 +410,7 @@ function renderBar(el) {
   const id = REG.b.add(t);
   el.innerHTML = `<div class="b-now">${t.artwork ? `<img src="${esc(t.artwork)}" data-act="np-open">` : '<div class="cov" data-act="np-open" style="width:58px;height:58px;border-radius:10px"></div>'}
       <div class="t"><div class="t1" data-act="np-open">${esc(t.title)}</div><div class="t2">${dot(t.source)} ${esc(t.artist)}</div></div>
+      <button class="icon-btn like ${myPlaylists.has(LIKES, t) ? 'on' : ''}" data-act="like" title="Guardar en Mis me gusta">${myPlaylists.has(LIKES, t) ? '♥' : '♡'}</button>
       <button class="icon-btn" data-act="add" data-t="${id}" title="Añadir a playlist">${ico('add')}</button></div>
     <div class="b-mid"><div class="b-ctl">
       <button class="ctl ${state.shuffle ? 'on' : ''}" data-act="shuffle" title="Aleatorio">${I.shuffle}</button>
@@ -386,21 +438,73 @@ function renderNP(el) {
   el.innerHTML = `<div class="np-top"><button class="icon-btn glass" style="width:44px;height:44px;border-radius:50%" data-act="np-close" title="Cerrar (Esc)">${ico('down')}</button>
       <div class="from"><small>REPRODUCIENDO DESDE</small><b>${SOURCES[t.source].label}</b></div>
       ${t.source === 'YOUTUBE' ? `<div class="switch2 glass"><button class="${video ? '' : 'on'}" data-act="yt-mode" data-v="0">♪ Canción</button><button class="${video ? 'on' : ''}" data-act="yt-mode" data-v="1">▶ Video</button></div>` : ''}
-      <button class="chip ${state.showLyrics ? 'on' : ''}" data-act="lyrics-np">✎ Letra</button></div>
+      ${state.showLyrics && AV.avatarShown() && !showPlainFor(t) ? `<button class="chip on" data-act="avatar-sheet">☺ Avatar: ${esc(AV.avatarLabel())}</button>` : `<button class="chip ${state.showLyrics ? 'on' : ''}" data-act="lyrics-np">✎ Letra</button>`}</div>
     <div class="np-body ${state.showLyrics ? 'lyr' : ''}">
       <div class="np-media">${video ? '<div id="np-video" class="np-video"></div>' : `<img class="np-art" src="${esc(t.artworkHd || t.artwork || '')}" onerror="this.src='${esc(t.artwork || '')}'">`}
-        <div class="np-meta"><div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.artist)}</div></div></div>
+        <div class="np-meta"><div class="t1">${esc(t.title)} <button class="like ${myPlaylists.has(LIKES, t) ? 'on' : ''}" data-act="like" title="Guardar en Mis me gusta">${myPlaylists.has(LIKES, t) ? '♥' : '♡'}</button></div>
+          <div class="t2"><span class="artist-link" data-act="artist" title="Ver perfil del artista">${esc(t.artist)}</span></div></div></div>
       <div class="np-lyrics" id="np-lyrics">${lyricsHtml()}</div>
     </div>`;
   lyrActive = -1;
 }
+let plainFor = null;
+const showPlainFor = (t) => plainFor && t && plainFor === t.ref;
 function lyricsHtml() {
-  const l = state.lyrics;
+  const l = state.lyrics; const t = current();
   if (state.lyricsLoading) return '<div class="lyr-msg"><span class="loader"></span></div>';
+  if (AV.avatarShown() && !showPlainFor(t)) return avatarCard(l);
   if (!l) return '<div class="lyr-msg">No encontré la letra de esta canción</div>';
   if (l.synced.length) return `<div class="lyr-scroll" id="lyr-scroll">${l.synced.map((x, i) => `<div class="ll" data-act="lyr-seek" data-ms="${x.timeMs}" data-li="${i}">${esc(x.text || '♪')}</div>`).join('')}</div>`;
   if (l.plain) return `<div class="lyr-scroll" style="padding:20px 6px"><div class="lyr-plain">${esc(l.plain)}</div></div>`;
   return '<div class="lyr-msg">♪ Instrumental ♪</div>';
+}
+
+/** Tarjeta del avatar (va donde normalmente está la letra). */
+function avatarCard(l) {
+  AV.resolveGenre();
+  const av = AV.activeAvatar();
+  const cap = l?.synced?.length ? 'Modo avatar' : l?.instrumental ? 'Instrumental' : 'Sin letra disponible';
+  return `<div class="av-card">
+    <div class="av-cap">${cap}</div><button class="av-x" data-act="lyrics-np" title="Cerrar">✕</button>
+    <canvas class="av-fig" data-avatar="${av.id}"></canvas>
+    ${!AV.listen.active ? `<button class="av-listen" style="color:${av.accent};background:${av.accent}22" data-act="avatar-listen">🎧 Que se mueva con la música</button>` : ''}
+    <canvas class="av-viz" data-avatar="${av.id}" data-kind="viz"></canvas>
+    <button class="av-name" data-act="avatar-sheet"><span class="dot" style="background:${av.accent}"></span> ${esc(av.name)}</button>
+    ${l?.plain ? '<button class="av-plain" data-act="show-plain">Ver letra</button>' : ''}
+  </div>`;
+}
+
+/** Menú para elegir avatar (Automático + 4 + tu GIF). */
+function avatarSheetHtml() {
+  const choice = AV.avatarPrefs.choice; const auto = AV.autoAvatar(); const cu = AV.customAvatar(); const imp = state.avatarImport;
+  const opt = (id, title, sub, preview, badge = '') => `<div class="sheet-opt av-opt ${choice === id ? 'on' : ''}" data-act="avatar-pick" data-id="${id}">${preview}
+    <div style="flex:1;min-width:0"><div style="font-weight:650">${esc(title)} ${badge}</div><div class="muted" style="font-size:12.5px">${esc(sub)}</div></div><div class="chk">✓</div></div>`;
+  const prev = (id) => `<canvas class="av-prev" data-avatar="${id}" data-preview="1"></canvas>`;
+  return `<div class="sheet-bg" data-act="avatar-close"></div>
+    <div class="sheet" data-stop>
+      <div class="grab"></div>
+      <div class="sheet-head"><button class="btn" data-act="avatar-close">✕ Cerrar</button><b>Avatar cuando no hay letra</b><span style="width:90px"></span></div>
+      <div class="sheet-list">
+        ${opt('auto', 'Automático (Según el género)', `Ahora: ${auto.name} · cambia con cada canción`, `<div class="av-prev av-auto" style="color:${auto.accent}">✦</div>`, '<span class="av-badge">Recomendado</span>')}
+        ${AV.AVATARS.map((a) => opt(a.id, a.name, 'Ideal para ' + a.style, prev(a.id))).join('')}
+        <div class="av-sec"><b>Tu propio avatar</b><div class="muted" style="font-size:12.5px">Sube un GIF (por ejemplo tu avatar de Roblox bailando) y la app le quita el fondo liso.</div></div>
+        ${imp != null ? `<div class="muted" style="padding:6px 4px">Quitando el fondo… ${Math.round(imp * 100)}%</div><div class="track" style="height:5px"><div class="fill" style="width:${imp * 100}%"></div></div>`
+          : cu ? opt('custom', 'Tu GIF', cu.method === 'liso' ? 'Fondo quitado' : cu.method === 'complicado' ? 'Con su fondo (era complicado)' : 'Con su fondo original', prev('custom'))
+            + `<div class="row-h" style="gap:8px;margin:6px 0"><button class="btn" data-act="avatar-gif">Cambiar GIF</button>${cu.method === 'liso' ? '<button class="btn" data-act="avatar-bg" data-v="0">Dejar el fondo</button>' : '<button class="btn" data-act="avatar-bg" data-v="1">Quitar el fondo</button>'}</div>`
+            : '<button class="btn" style="margin:6px 0" data-act="avatar-gif">＋ Subir un GIF</button>'}
+        <div class="trow glass" style="padding:12px 14px;border-radius:14px;margin-top:10px"><div>Mostrar el avatar aunque haya letra<div class="muted" style="font-size:12.5px">Modo avatar: en la tarjeta de la letra siempre baila el avatar</div></div>
+          <button class="toggle ${AV.avatarPrefs.always ? 'on' : ''}" data-act="avatar-always"></button></div>
+      </div>
+      <input type="file" id="avatar-gif-file" accept="image/gif,image/png,image/webp" hidden>
+    </div>`;
+}
+
+/** Ventanita con los artistas de una colaboración. */
+function artistPicker(names) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="modal-bg" data-act="modal-close"><div class="modal" data-stop style="min-width:360px"><h3>Artistas</h3><p class="muted" style="margin:0 0 8px">Toca uno para ver su perfil</p>
+    ${names.map((n, i) => `<div class="side-pl" style="padding:8px" data-act="artist-pick" data-a="${esc(n)}"><div class="artist-mini" id="am-${i}">${esc(n.slice(0, 1).toUpperCase())}</div><span style="flex:1;font-weight:600">${esc(n)}</span><span class="muted">›</span></div>`).join('')}</div></div>`;
+  names.forEach((n, i) => C.artistInfo(n).then((info) => { const el = $('#am-' + i); if (el && info?.image) el.innerHTML = `<img src="${esc(info.image)}">`; }));
 }
 
 // ---------- hoja "Añadir a playlist" ----------
@@ -411,7 +515,8 @@ function plCover(p) {
 }
 function renderModal(el) {
   const t = state.addToPlaylist;
-  if (!t) { if (!el.querySelector('.closing')) el.innerHTML = ''; return; }
+  if (!t && state.avatarSheet) { el.innerHTML = avatarSheetHtml(); return; }
+  if (!t) { if (!el.querySelector('.closing') && !el.querySelector('.modal-bg')) el.innerHTML = ''; return; }
   myPlaylists.likes();
   const liked = myPlaylists.has(LIKES, t);
   const lists = [myPlaylists.get(LIKES), ...state.playlists.filter((p) => p.id !== LIKES)];
@@ -489,10 +594,23 @@ function openFilterMenu(btn) {
 // ======================= ACCIONES =======================
 
 const actions = {
-  go: (el) => { set({ view: el.dataset.v, viewArg: null, npOpen: false }); },
+  go: (el) => { set({ view: el.dataset.v, viewArg: null, npOpen: false }); if (el.dataset.v === 'search') setTimeout(() => $('#q')?.focus(), 30); },
   search: (el) => { $('#q').value = el.dataset.q; C.search(el.dataset.q); },
   'clear-history': () => { prefs.set('history', []); set({ history: [] }); },
-  'recs-reload': () => C.loadRecs(),
+  'recs-reload': () => C.loadRecs(true),
+  vibe: (el) => P.playVibe(getReg(el.dataset.t)),
+  'home-filter': (el) => set({ homeFilter: el.dataset.s || null }),
+  like: () => { const t = current(); if (!t) return; toast(myPlaylists.toggle(LIKES, t) ? '❤ Guardada en Mis me gusta' : 'Quitada de Mis me gusta'); renderAll(true); },
+  artist: () => { const t = current(); if (!t) return; const names = C.splitArtists(t.artist); if (names.length > 1) artistPicker(names); else C.openArtist(names[0] || t.artist); },
+  'artist-pick': (el) => { $('#modal-root').innerHTML = ''; C.openArtist(el.dataset.a); },
+  'avatar-sheet': () => set({ avatarSheet: true }),
+  'avatar-close': () => { const root = $('#modal-root'); root.querySelector('.sheet')?.classList.add('closing'); root.querySelector('.sheet-bg')?.classList.add('closing'); setTimeout(() => { root.innerHTML = ''; set({ avatarSheet: false }); }, 240); },
+  'avatar-pick': (el) => { AV.avatarPrefs.choice = el.dataset.id; actions['avatar-close'](); renderAll(true); },
+  'avatar-always': (el) => { AV.avatarPrefs.always = !AV.avatarPrefs.always; el.classList.toggle('on', AV.avatarPrefs.always); renderAll(true); },
+  'avatar-gif': () => $('#avatar-gif-file')?.click(),
+  'avatar-bg': async (el) => { try { await AV.importGif(null, el.dataset.v === '1'); } catch (e) { toast(e.message); } },
+  'avatar-listen': async () => { if (AV.listen.active) { AV.stopListening(); prefs.set('avatarListen', false); } else await AV.startListening(true); settingsVersion++; renderAll(true); },
+  'show-plain': () => { plainFor = current()?.ref || null; renderAll(true); },
   'row-play-now': (el) => P.playNow(getReg(el.dataset.t)),
   'row-play': (el) => P.playNow(getReg(el.dataset.t)),
   'list-play': (el) => P.playAll(getReg(el.dataset.list), +el.dataset.i),
@@ -569,9 +687,9 @@ export function initUI() {
   region($('#filter-slot'), () => [state.view, state.results, state.filter], renderFilter);
   region($('#suggest'), () => [state.suggestions, state.lastSearched, sgFocus], renderSuggest);
   region($('#view'), viewDeps, renderView);
-  region($('#bar'), () => [current()?.ref, state.playing, state.busy, state.shuffle, state.repeat, state.showLyrics, state.npOpen, state.autoplay, state.view === 'queue'], renderBar);
-  region($('#np'), () => [state.npOpen, current()?.ref, state.lyrics, state.lyricsLoading, state.ytVideo], renderNP);
-  region($('#modal-root'), () => [state.addToPlaylist], renderModal);
+  region($('#bar'), () => [current()?.ref, state.playing, state.busy, state.shuffle, state.repeat, state.showLyrics, state.npOpen, state.autoplay, state.view === 'queue', state.playlists], renderBar);
+  region($('#np'), () => [state.npOpen, current()?.ref, state.lyrics, state.lyricsLoading, state.ytVideo, state.playlists, state.avatarTick, plainFor], renderNP);
+  region($('#modal-root'), () => [state.addToPlaylist, state.avatarSheet, state.avatarImport, state.avatarTick], renderModal);
   subscribe(() => renderAll());
   renderAll(true);
 
@@ -606,7 +724,7 @@ export function initUI() {
       q.blur(); C.search(q.value);
     } else if (e.key === 'Escape') { q.blur(); }
   });
-  $('#q-clear').onclick = () => { q.value = ''; $('#q-clear').hidden = true; C.onQueryChange(''); q.focus(); if (state.view === 'search') set({ view: 'home' }); };
+  $('#q-clear').onclick = () => { q.value = ''; $('#q-clear').hidden = true; C.onQueryChange(''); q.focus(); if (state.view === 'search') set({ lastSearched: '', results: {}, correctedQuery: null }); };
 
   // ---- deslizadores / campos ----
   document.addEventListener('input', (e) => {
@@ -629,6 +747,7 @@ export function initUI() {
   });
   document.addEventListener('change', async (e) => {
     if (e.target.id === 'photo-file' && e.target.files?.[0]) { await setPhotoFile(e.target.files[0]); toast('Fondo actualizado ✔'); rerenderView(); }
+    if (e.target.id === 'avatar-gif-file' && e.target.files?.[0]) { try { await AV.importGif(e.target.files[0], true); } catch (err) { toast(err.message || 'No pude usar ese GIF'); } }
   });
 
   // ---- barra de progreso: clic y arrastre ----

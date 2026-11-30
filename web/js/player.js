@@ -71,6 +71,15 @@ export function playNow(t) {
   playIndex(at);
 }
 
+/** Desde "Para ti": suena esa canción y después música con la misma vibra (no el resto de la fila). */
+export function playVibe(t) {
+  stopAll(); unshuffled = null; autoplayJob = null;
+  state.autoplayRefs = new Set();
+  state.queue = [t]; state.index = -1;
+  playIndex(0);
+  fetchAutoplay(true);
+}
+
 export function addToQueue(t) {
   state.queue.push(t); if (unshuffled) unshuffled.push(t);
   toast(`Añadida a la cola: ${t.title}`);
@@ -148,7 +157,7 @@ export async function next() {
     if (state.shuffle) state.queue.sort(() => Math.random() - 0.5);
     return playIndex(0);
   }
-  if (state.autoplay && current()) {
+  if ((state.autoplay || autoplayJob) && current()) {
     set({ busy: true });
     await fetchAutoplay();
     set({ busy: false });
@@ -166,6 +175,9 @@ function skipAfterError() {
   if (state.index + 1 < state.queue.length || state.repeat === 'ALL') next(); else set({ playing: false });
 }
 
+/** La canción anterior de la cola (no regresar al inicio de la actual). */
+export function previousTrack() { if (state.index > 0) playIndex(state.index - 1); else seek(0); }
+
 export function previous() {
   if (state.positionMs > 3000 || state.index <= 0) seek(0); else playIndex(state.index - 1);
 }
@@ -175,12 +187,23 @@ function prefetchAutoplay() {
   fetchAutoplay();
 }
 
-function fetchAutoplay() {
+function fetchAutoplay(force = false) {
   if (autoplayJob) return autoplayJob;
   const seed = current(); if (!seed) return Promise.resolve();
   const exclude = new Set([...state.queue.map(mergeKey), ...playLog.recentKeys(60)]);
-  autoplayJob = autoplayFor(seed, exclude).then((list) => {
-    if (list.length && state.autoplay) {
+  autoplayJob = (async () => {
+    let list = await autoplayFor(seed, exclude).catch(() => []);
+    if (!list.length) { await sleep(2500); list = await autoplayFor(seed, exclude).catch(() => []); }
+    // Respaldo: canciones de "Para ti" que no hayan sonado
+    if (!list.length) {
+      const seen = new Set();
+      list = state.recs.filter((x) => x.id !== 'recent').flatMap((x) => x.tracks)
+        .filter((t) => { const k = mergeKey(t); if (exclude.has(k) || seen.has(k)) return false; seen.add(k); return true; })
+        .sort(() => Math.random() - 0.5).slice(0, 10);
+    }
+    return list;
+  })().then((list) => {
+    if (list.length && (state.autoplay || force)) {
       state.queue.push(...list); list.forEach((t) => state.autoplayRefs.add(t.ref));
       if (unshuffled) unshuffled.push(...list);
       set({ queue: [...state.queue] });
@@ -191,9 +214,24 @@ function fetchAutoplay() {
 
 // ======================= REPRODUCCIÓN =======================
 
+// Vigila que la canción avance aunque el reproductor no avise que terminó
+let endWatch = null, userPaused = false;
+function watchEnd(ref) {
+  clearInterval(endWatch);
+  let atEnd = 0;
+  endWatch = setInterval(() => {
+    if (current()?.ref !== ref) { clearInterval(endWatch); return; }
+    if (userPaused || state.busy) { atEnd = 0; return; }
+    const d = state.durationMs;
+    atEnd = d > 0 && state.positionMs >= d - 1500 ? atEnd + 1 : 0;
+    if (atEnd >= 3) { clearInterval(endWatch); onTrackEnded(); }
+  }, 2000);
+}
+
 export function playIndex(i) {
   const t = state.queue[i]; if (!t) return;
   const prev = current();
+  userPaused = false; watchEnd(t.ref);
   state.index = i;
   set({ index: i, positionMs: 0, durationMs: t.durationMs || 0, playing: false, queue: [...state.queue] });
   playLog.add(t);
@@ -208,7 +246,7 @@ export function playIndex(i) {
 export function togglePlay() {
   const t = current(); if (!t) return;
   const p = providers[t.source];
-  if (state.playing) p.pause(); else p.resume();
+  if (state.playing) { userPaused = true; p.pause(); } else { userPaused = false; p.resume(); }
 }
 
 export function seek(ms) {

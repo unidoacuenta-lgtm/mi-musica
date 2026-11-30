@@ -6,14 +6,37 @@ const desk = window.mimusica || null;
 
 export class ApiError extends Error {}
 
-/** fetch → JSON/texto. Devuelve {ok,status,text,json} */
+/** Spotify limita cuántas consultas acepta: las lecturas (GET) van de 2 en 2; reproducir/pausar no esperan. */
+let spActive = 0; const spWait = [];
+async function spSlot() { if (spActive < 2) { spActive++; return; } await new Promise((res) => spWait.push(res)); spActive++; }
+function spFree() { spActive--; spWait.shift()?.(); }
+
+/** fetch → JSON/texto (con freno y reintento para Spotify) */
 async function request(url, opts = {}) {
+  const isSp = url.startsWith('https://api.spotify.com/');
+  const throttled = isSp && (opts.method || 'GET') === 'GET';
+  for (let attempt = 0; ; attempt++) {
+    if (throttled) await spSlot();
+    try { return await requestOnce(url, opts); }
+    catch (e) {
+      // "Demasiadas consultas": esperamos lo que pide Spotify y reintentamos
+      if (isSp && e.status === 429) {
+        const maxWait = throttled ? 10 : 4;
+        if (attempt >= 2 || e.retryAfter > maxWait) throw new ApiError(`Spotify pidió esperar un momento (muchas consultas seguidas). Intenta en ${e.retryAfter} s`);
+        await sleep(e.retryAfter * 1000 + 300); continue;
+      }
+      throw e;
+    } finally { if (throttled) spFree(); }
+  }
+}
+
+async function requestOnce(url, opts = {}) {
   let r;
   try {
     if (desk?.fetch) r = await desk.fetch(url, { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body ?? null });
     else {
       const res = await fetch(url, opts);
-      r = { ok: res.ok, status: res.status, text: await res.text() };
+      r = { ok: res.ok, status: res.status, text: await res.text(), retryAfter: res.headers.get('retry-after') };
     }
   } catch (e) { throw new ApiError('Sin conexión a internet'); }
   if (!r.ok) {
@@ -22,7 +45,10 @@ async function request(url, opts = {}) {
       const j = JSON.parse(r.text);
       msg = j.error?.message || j.error_description || (typeof j.error === 'string' ? j.error : '') || j.message || msg;
     } catch {}
-    throw new ApiError(`HTTP ${r.status}: ${msg}`);
+    const err = new ApiError(`HTTP ${r.status}: ${msg}`);
+    err.status = r.status;
+    if (r.status === 429) err.retryAfter = Math.max(1, parseInt(r.retryAfter || '2', 10) || 2);
+    throw err;
   }
   return r.text ? (() => { try { return JSON.parse(r.text); } catch { return r.text; } })() : {};
 }
@@ -129,9 +155,18 @@ export const spotify = {
     const seen = new Set();
     return ((await this.limited('/me/player/recently-played', 20)).items || []).map((i) => this.toTrack(i.track)).filter((t) => t && !seen.has(t.ref) && seen.add(t.ref));
   },
-  async findArtist(name) { const a = (await this.limited(`/search?${qs({ q: name, type: 'artist' })}`, 1)).artists?.items?.[0]; return a ? { name: a.name, genres: a.genres || [] } : null; },
+  artistOf(a) { return a ? { name: a.name, genres: a.genres || [], image: a.images?.[0]?.url || null, id: a.id || null, followers: a.followers?.total || 0 } : null; },
+  async findArtist(name) { return this.artistOf((await this.limited(`/search?${qs({ q: name, type: 'artist' })}`, 1)).artists?.items?.[0]); },
+  /** Las más populares de un artista (si Spotify no da ese dato, se buscan por su nombre). */
+  async artistTopTracks(a) {
+    let top = [];
+    if (a?.id) try { top = ((await this.api(`/artists/${a.id}/top-tracks?market=from_token`)).tracks || []).map((t) => this.toTrack(t)).filter(Boolean); } catch {}
+    return top.length ? top : this.search(`artist:"${a.name}"`).catch(() => []);
+  },
+  /** Tus canciones más escuchadas: short_term (≈4 semanas) · long_term (años) */
+  async topTracks(range) { return ((await this.limited(`/me/top/tracks?time_range=${range}`, 30)).items || []).map((t) => this.toTrack(t)).filter(Boolean); },
   async likedCount() { return (await this.limited('/me/tracks', 1)).total || 0; },
-  async likedTracks() { return (await this.paged('/me/tracks', 600)).items.map((i) => this.toTrack(i.track)).filter(Boolean); },
+  async likedTracks(max = 600) { return (await this.paged('/me/tracks', max)).items.map((i) => this.toTrack(i.track)).filter(Boolean); },
   async myPlaylists() {
     return (await this.paged('/me/playlists', 200)).items.filter(Boolean).map((p) => ({
       source: 'SPOTIFY', id: p.id, name: p.name, image: p.images?.[0]?.url || null, count: p.tracks?.total ?? p.items?.total ?? 0,
@@ -318,6 +353,15 @@ export async function suggestQueries(q) {
 
 // ============================ RECOMENDACIONES Y AUTOPLAY ============================
 
+/** Géneros y momentos que rotan cada día en "Para ti" (título → búsqueda en Spotify). */
+const MOODS = [
+  ['Corridos tumbados', 'genre:"corrido"'], ['Reggaetón', 'genre:"reggaeton"'], ['Trap latino', 'genre:"trap latino"'],
+  ['Regional mexicano', 'genre:"musica mexicana"'], ['Pop en español', 'genre:"latin pop"'], ['Rock en español', 'genre:"rock en espanol"'],
+  ['R&B', 'genre:"r&b"'], ['Rap en español', 'genre:"rap latina"'], ['Banda', 'genre:"banda"'], ['Cumbia', 'genre:"cumbia"'],
+  ['Para relajarte', 'genre:"lo-fi"'], ['Para entrenar', 'workout'], ['Fiesta', 'genre:"dance pop"'], ['Pop', 'genre:"pop"'],
+  ['Hip hop', 'genre:"hip hop"'], ['Sad', 'sad'], ['Indie', 'genre:"indie"'], ['Electrónica', 'genre:"edm"'],
+];
+
 const spReady = () => spotify.isConfigured && spotify.isLoggedIn;
 
 async function byArtist(a) {
@@ -358,7 +402,7 @@ export async function buildRecs() {
   let needsRelogin = false;
   const spTop = sp ? await spotify.topArtists().catch((e) => { if (/403/.test(e.message)) needsRelogin = true; return []; }) : [];
   const spRecentP = sp ? spotify.recentlyPlayed().catch(() => []) : Promise.resolve([]);
-  const artists = [...new Set([...playLog.topArtists(5), ...spTop.map((a) => a.name)].map((a) => a))].filter((a, i, arr) => arr.findIndex((b) => b.toLowerCase() === a.toLowerCase()) === i).slice(0, 4);
+  const artists = [...new Set([...playLog.topArtists(5), ...spTop.map((a) => a.name)].map((a) => a))].filter((a, i, arr) => arr.findIndex((b) => b.toLowerCase() === a.toLowerCase()) === i).slice(0, 3);
   const keys = new Set(artists.map((a) => a.toLowerCase()));
   const fresh = (l) => l.filter((t) => !played.has(mergeKey(t)));
   const [more, genres, scRel, trend, spRecent] = await Promise.all([
@@ -384,15 +428,50 @@ export async function buildRecs() {
     })(),
     spRecentP,
   ]);
+  // Tus favoritas, tus me gusta, lo nuevo y géneros/momentos que rotan cada día
+  const day = Math.floor(Date.now() / 86400000);
+  const seeded = (arr) => { let x = day * 9301 + 49297; return arr.map((v) => { x = (x * 9301 + 49297) % 233280; return [x, v]; }).sort((a, b) => a[0] - b[0]).map((p) => p[1]); };
+  const yourGenres = (() => { const c = new Map(); spTop.flatMap((a) => a.genres).forEach((g) => c.set(g, (c.get(g) || 0) + 1)); return [...c.entries()].sort((a, b) => b[1] - a[1]).map((x) => x[0]); })();
+  const [topShort, topLong, likes, moods, newRel, trendUS] = await Promise.all([
+    sp ? spotify.topTracks('short_term').catch(() => []) : [],
+    sp ? spotify.topTracks('long_term').catch(() => []) : [],
+    sp ? spotify.likedTracks(100).then((l) => shuffled(l).slice(0, 20)).catch(() => []) : [],
+    sp ? Promise.all([...yourGenres.slice(2, 3).map((g) => [g[0].toUpperCase() + g.slice(1), `genre:"${g}"`]), ...seeded(MOODS).slice(0, 3)].slice(0, 4)
+      .map(async ([title, q]) => ({ id: 'mood-' + title, title, subtitle: 'Para hoy', tracks: seeded(await spotify.search(q).catch(() => [])) }))) : [],
+    (async () => {
+      if (!sp) return null;
+      const year = new Date().getFullYear(); const g = yourGenres[0];
+      const list = await spotify.search(g ? `year:${year} genre:"${g}"` : `year:${year}`).catch(() => []);
+      return { id: 'new', title: `Lo nuevo de ${year}`, subtitle: 'Estrenos de este año' + (g ? ` · ${g}` : ''), tracks: fresh(list) };
+    })(),
+    (async () => {
+      const region = (navigator.language || 'es-MX').split('-')[1] || 'MX';
+      if (!yt || region === 'US') return null;
+      return { id: 'trending-us', title: 'Tendencias en EE. UU.', subtitle: 'Lo más escuchado en Estados Unidos', tracks: await youtube.trending('US').catch(() => []) };
+    })(),
+  ]);
   const out = [];
   const mine = playLog.recent(15);
   if (mine.length) out.push({ id: 'recent', title: 'Escuchado recientemente', subtitle: 'En Mi Música', tracks: mine });
   const spr = spRecent.filter((r) => !mine.some((m) => m.ref === r.ref));
   if (spr.length) out.push({ id: 'sp-recent', title: 'Reciente en Spotify', subtitle: 'Lo último que pusiste en Spotify', tracks: spr });
-  if (more[0]) out.push(more[0]); if (genres[0]) out.push(genres[0]); if (scRel) out.push(scRel);
-  if (more[1]) out.push(more[1]); if (trend) out.push(trend); if (genres[1]) out.push(genres[1]); out.push(...more.slice(2));
+  if (topShort.length) out.push({ id: 'fav-month', title: 'Tus favoritas del mes', subtitle: 'Lo que más has escuchado últimamente', tracks: topShort });
+  const reps = playLog.mostPlayed(20);
+  if (reps.length >= 3) out.push({ id: 'most-played', title: 'Tus repetidas', subtitle: 'Las que más pones en Mi Música', tracks: reps });
+  const mix = shuffled(more.flatMap((m) => m.tracks.slice(0, 5)));
+  if (mix.length >= 6) out.push({ id: 'mix', title: 'Mezcla para ti', subtitle: 'Tus artistas, revueltos', tracks: mix });
+  if (more[0]) out.push(more[0]); if (newRel) out.push(newRel); if (genres[0]) out.push(genres[0]); if (moods[0]) out.push(moods[0]);
+  if (likes.length >= 3) out.push({ id: 'likes', title: 'De tus me gusta', subtitle: 'Para volver a escucharlas', tracks: likes });
+  if (scRel) out.push(scRel);
+  if (more[1]) out.push(more[1]); if (moods[1]) out.push(moods[1]); if (trend) out.push(trend);
+  if (topLong.length) out.push({ id: 'classics', title: 'Tus clásicas', subtitle: 'Las que llevas años escuchando', tracks: topLong });
+  if (genres[1]) out.push(genres[1]); if (moods[2]) out.push(moods[2]);
+  const forgot = playLog.forgotten(15);
+  if (forgot.length >= 3) out.push({ id: 'forgotten', title: 'Hace mucho no las pones', subtitle: 'Tus favoritas de antes', tracks: forgot });
+  out.push(...more.slice(2)); out.push(...moods.slice(3)); if (trendUS) out.push(trendUS);
   const seen = new Set();
-  const final = out.map((s) => (s.id === 'recent' || s.id === 'sp-recent') ? s : { ...s, tracks: s.tracks.filter((t) => { const k = mergeKey(t); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 15) })
+  const PERSONAL = new Set(['recent', 'sp-recent', 'fav-month', 'most-played', 'likes', 'classics', 'forgotten']);
+  const final = out.map((s) => PERSONAL.has(s.id) ? s : { ...s, tracks: s.tracks.filter((t) => { const k = mergeKey(t); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 15) })
     .filter((s) => s.tracks.length >= 3);
   return { sections: final, needsRelogin };
 }

@@ -106,6 +106,20 @@ export const playLog = {
   recentKeys(n) { return new Set(this.entries.slice(0, n).map((e) => mergeKey(e.t))); },
   playedKeys() { return new Set(this.entries.map((e) => mergeKey(e.t))); },
   lastOf(src) { return this.entries.find((e) => e.t.source === src)?.t || null; },
+  /** Tus canciones más repetidas en Mi Música */
+  mostPlayed(n) {
+    const c = new Map(); const first = new Map();
+    for (const { t } of this.entries) { const k = mergeKey(t); c.set(k, (c.get(k) || 0) + 1); if (!first.has(k)) first.set(k, t); }
+    return [...c.entries()].filter(([, v]) => v >= 2).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => first.get(k));
+  },
+  /** Las que te gustaban hace tiempo y ya no pones (más de 2 semanas) */
+  forgotten(n) {
+    const cut = Date.now() - 14 * 86400000;
+    const recent = new Set(this.entries.filter((e) => e.at >= cut).map((e) => mergeKey(e.t)));
+    const c = new Map(); const first = new Map();
+    for (const { at, t } of this.entries) { if (at >= cut) continue; const k = mergeKey(t); if (recent.has(k)) continue; c.set(k, (c.get(k) || 0) + 1); if (!first.has(k)) first.set(k, t); }
+    return [...c.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => first.get(k));
+  },
   topArtists(n) {
     const now = Date.now(); const score = new Map(); const disp = new Map();
     for (const { at, t } of this.entries) {

@@ -110,15 +110,53 @@ export function onQueryChange(text) {
 
 // ======================= PARA TI =======================
 
-export async function loadRecs() {
+/** "Para ti": se muestra lo guardado al instante y solo se rehace cada 3 horas (o con ↻), para no saturar a Spotify. */
+export async function loadRecs(force = false) {
   if (state.recsLoading) return;
+  const cached = prefs.get('recsCache', null);
+  const fresh = cached && Date.now() - cached.at < 3 * 3600e3;
+  if (!state.recs.length && cached?.sections?.length) set({ recs: cached.sections });
+  if (!force && fresh && (state.recs.length || cached.sections?.length)) return;
   set({ recsLoading: true });
   try {
     const { sections, needsRelogin } = await buildRecs();
-    set({ recs: sections, spotifyNeedsRelogin: needsRelogin });
+    if (sections.length || !state.recs.length) set({ recs: sections });
+    set({ spotifyNeedsRelogin: needsRelogin });
+    prefs.set('recsCache', { at: Date.now(), sections });
   } catch (e) { console.warn(e); }
   set({ recsLoading: false });
 }
+
+// ======================= PERFIL DE ARTISTA =======================
+
+const artistCache = new Map();
+/** Foto y géneros de un artista (para la ventanita de colaboraciones). */
+export async function artistInfo(name) {
+  const k = name.toLowerCase();
+  if (artistCache.has(k)) return artistCache.get(k);
+  if (!(spotify.isConfigured && spotify.isLoggedIn)) return null;
+  const info = await spotify.findArtist(name).catch(() => null);
+  artistCache.set(k, info); return info;
+}
+
+/** Abre el perfil: foto, géneros y seguidores (Spotify), sus populares y videos de YouTube. */
+export async function openArtist(name) {
+  const clean = (name || '').trim(); if (!clean) return;
+  set({ artistPage: { name: clean, info: null, top: [], youtube: [], loading: true }, view: 'artist', npOpen: false });
+  const sp = spotify.isConfigured && spotify.isLoggedIn;
+  const info = sp ? await artistInfo(clean) : null;
+  if (state.artistPage?.name !== clean) return;
+  set({ artistPage: { ...state.artistPage, info } });
+  const [top, yt] = await Promise.all([
+    sp && info ? spotify.artistTopTracks(info).catch(() => []) : [],
+    youtube.isConfigured ? youtube.search(info?.name || clean).catch(() => []) : [],
+  ]);
+  if (state.artistPage?.name !== clean) return;
+  set({ artistPage: { ...state.artistPage, top, youtube: yt, loading: false } });
+}
+
+/** "Bardero$, C.R.O & Homer El Mero Mero" → los 3 (no corta en "x" ni "y": hay nombres como "Jesse y Joy") */
+export const splitArtists = (a) => [...new Set((a || '').split(/\s*(?:,|&|\bfeat\.?|\bft\.|\bfeaturing)\s*/i).map((x) => x.trim()).filter(Boolean))];
 
 // ======================= BIBLIOTECA (Spotify) =======================
 

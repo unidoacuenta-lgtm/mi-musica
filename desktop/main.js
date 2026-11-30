@@ -1,5 +1,5 @@
 // Mi Música para PC (Windows) — proceso principal de Electron
-const { app, BrowserWindow, ipcMain, shell, net, components, session } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, net, components, session, desktopCapturer } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
@@ -152,7 +152,7 @@ ipcMain.handle('open-auth', (_e, url) => {
 ipcMain.handle('fetch', async (_e, { url, method, headers, body }) => {
   try {
     const r = await net.fetch(url, { method: method || 'GET', headers: headers || {}, body: body ?? undefined });
-    return { ok: r.ok, status: r.status, text: await r.text() };
+    return { ok: r.ok, status: r.status, text: await r.text(), retryAfter: r.headers.get('retry-after') };
   } catch (e) {
     return { ok: false, status: 0, text: String(e && e.message || e) };
   }
@@ -177,6 +177,14 @@ app.whenReady().then(async () => {
   // Identificarse como Chrome normal (sin «Electron/…» ni el nombre de la app), como lo ve Spotify en el navegador
   app.userAgentFallback = app.userAgentFallback.replace(/\s(Electron|MiMusica|mi-musica|mimusica)\/\S+/gi, '');
   try { await startServer(); } catch (e) { console.error('No se pudo abrir el puerto', PORT, e); }
+  // Avatares que se mueven con la música: la app lee el sonido que sale de la PC ("loopback", no el micrófono)
+  try {
+    session.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
+      desktopCapturer.getSources({ types: ['screen'] })
+        .then((s) => cb(s[0] ? { video: s[0], audio: 'loopback' } : {}))
+        .catch(() => cb({}));
+    });
+  } catch (e) { console.error('Sin lectura de audio', e); }
   // YouTube exige que el reproductor incrustado se identifique con la dirección de una app (no "127.0.0.1"):
   // usamos la misma identidad que la app del teléfono.
   session.defaultSession.webRequest.onBeforeSendHeaders(
